@@ -199,9 +199,48 @@ struct Parser {
     bool eatP(const char* s) { if (isP(s)) { advance(); return true; } return false; }
     void fail(const std::string& m) { if (err.empty()) err = m; }
 
+    // Scripts come from preset files off the internet, and both this parser
+    // and everything that walks the tree afterwards (eval, the EEL→MSL
+    // emitter) recurse: without limits "((((…" or "1+1+1+…" a few hundred
+    // thousand long overflows the stack.
+    //
+    // The limits sit between what presets really do and what the stack
+    // takes. Over the 13,440-preset archive the deepest statement nests 575
+    // if() calls (Tuggummi's "Av(s)atar" uses the chain as a lookup table)
+    // and the longest chains about 1,700 operators. On the 8 MB main-thread
+    // stack the parser overflows near 9,000 nested calls (4,000 under
+    // AddressSanitizer) and eval near 47,000 chained operands (17,000).
+    // Each parenthesis or call argument costs three units of nesting, so
+    // 3,000 allows 1,000 levels. These assume a main-thread-sized stack: a
+    // default 512 KB secondary thread could not parse Av(s)atar either.
+    static constexpr int kMaxNesting = 3000;    // parser recursion, in units
+    static constexpr int kMaxTreeDepth = 5000;  // operands chained in one expression
+    int nesting = 0;
+    std::vector<int> depthOf;                   // tree depth below each node
+
+    // Stop parsing: fail and skip to the end of input, so every loop up the
+    // call chain sees T_END and returns.
+    void tooDeep() {
+        fail("expression nested too deeply");
+        lex.p += std::strlen(lex.p);
+        cur = Token{};
+    }
+    struct Nest {
+        Parser& p;
+        bool ok;
+        explicit Nest(Parser& q) : p(q), ok(++q.nesting <= kMaxNesting) { if (!ok) p.tooDeep(); }
+        ~Nest() { --p.nesting; }
+    };
+
     int mk(int op, int a = -1, int b = -1, int c = -1) {
         Node n; n.op = op; n.a = a; n.b = b; n.c = c;
         nodes.push_back(n);
+        int d = 0;
+        for (int child : {a, b, c})
+            if (child >= 0 && child < (int)depthOf.size()) d = std::max(d, depthOf[child]);
+        depthOf.resize(nodes.size(), 0);
+        depthOf.back() = d + 1;
+        if (d + 1 > kMaxTreeDepth) tooDeep();
         return (int)nodes.size() - 1;
     }
 
@@ -221,6 +260,8 @@ struct Parser {
     }
 
     int parseAssign() {
+        Nest nest(*this);
+        if (!nest.ok) return mk(OP_NUM);
         int lhs = parseTernary();
         if (!err.empty()) return lhs;
         if (isP("=")) {
@@ -299,11 +340,15 @@ struct Parser {
         return l;
     }
     int parsePow() {
+        Nest nest(*this);
+        if (!nest.ok) return mk(OP_NUM);
         int l = parseUnary();
         if (isP("^")) { advance(); return mk(OP_POW, l, parsePow()); }   // right-assoc
         return l;
     }
     int parseUnary() {
+        Nest nest(*this);
+        if (!nest.ok) return mk(OP_NUM);
         if (eatP("-")) return mk(OP_NEG, parseUnary());
         if (eatP("+")) return parseUnary();
         if (eatP("!")) {                       // logical not via bnot

@@ -177,6 +177,8 @@ struct JParser {
     const char* p;
     const char* end;
     std::string err;
+    static constexpr int kMaxDepth = 64;
+    int depth = 0;
 
     JParser(const std::string& s) : p(s.data()), end(s.data() + s.size()) {}
 
@@ -187,8 +189,16 @@ struct JParser {
         ws();
         if (p >= end) return fail("unexpected end");
         char c = *p;
-        if (c == '{') return object(out);
-        if (c == '[') return array(out);
+        if (c == '{' || c == '[') {
+            // Preset files come off the internet; "[[[[…" would otherwise
+            // recurse until the stack runs out. Our own presets use three
+            // levels per effect list.
+            if (depth >= kMaxDepth) return fail("nested too deeply");
+            ++depth;
+            const bool ok = c == '{' ? object(out) : array(out);
+            --depth;
+            return ok;
+        }
         if (c == '"') { out.kind = JVal::STR; return string(out.str); }
         if (c == 't' || c == 'f') {
             out.kind = JVal::BOOL;

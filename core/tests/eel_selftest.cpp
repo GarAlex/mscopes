@@ -120,6 +120,31 @@ int main()
     expectError("x=(1+2");
     expectError("3=x");
 
+    // nesting limits: the parser and eval recurse, so hostile depth is an
+    // error, not a stack overflow — while anything a person writes still works
+    {
+        const size_t kDeep = 300000;
+        auto rep = [](const char* unit, size_t n) { std::string s; for (size_t i = 0; i < n; ++i) s += unit; return s; };
+        expectError(("x=" + std::string(kDeep, '(') + "1" + std::string(kDeep, ')')).c_str());
+        expectError(("x=" + std::string(kDeep, '-') + "1").c_str());
+        expectError(("x=" + std::string(kDeep, '!') + "1").c_str());
+        expectError(("x=1" + rep("+1", kDeep)).c_str());
+        expectError(("x=1" + rep("*1", kDeep)).c_str());
+        expectError(("x=1" + rep("^1", kDeep)).c_str());
+        expectError(("x=1" + rep("<1", kDeep)).c_str());
+        expectError(("x=" + rep("a=", kDeep) + "1").c_str());
+        expectError(("x=" + rep("1?1:", kDeep) + "1").c_str());
+        expectError(("x=" + rep("sin(", kDeep) + "1" + std::string(kDeep, ')')).c_str());
+        expectError(("x=" + rep("if(1,", kDeep) + "1").c_str());
+        // What real presets do must keep working: the deepest statement in
+        // the preset archive nests 575 if() calls, the longest chains about
+        // 1,700 operators.
+        expect(("x=" + rep("if(0,1,", 600) + "7" + std::string(600, ')')).c_str(), "x", 7);
+        expect(("x=" + std::string(600, '(') + "7" + std::string(600, ')')).c_str(), "x", 7);
+        expect(("x=1" + rep("+1", 1800)).c_str(), "x", 1801);
+        expect(("x=" + rep("--", 50) + "3").c_str(), "x", 3);
+    }
+
     // host hooks
     {
         viz::eel::VM vm;

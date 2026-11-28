@@ -17,6 +17,8 @@
 #include "LineMode.h"
 #include "Picture.h"
 #include "Presets.h"
+#include "Superscope.h"
+#include "DynamicMovement.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -40,7 +43,12 @@ static void mutate(std::vector<uint8_t>& d, bool text)
 {
     if (d.empty()) { d.push_back((uint8_t)pick(256)); return; }
     static const char kText[] = "{}[]\":,0123456789-+eE.aZ \n\\/";
-    switch (pick(6)) {
+    switch (pick(7)) {
+    case 6: {                                                                     // a long run of one opening bracket
+        static const char kOpen[] = "([{";
+        d.insert(d.begin() + (long)pick(d.size()), 20000, (uint8_t)kOpen[pick(3)]);
+        break;
+    }
     case 0: d[pick(d.size())] = (uint8_t)pick(256); break;                       // any byte
     case 1: d[pick(d.size())] = text ? (uint8_t)kText[pick(sizeof kText - 1)]     // a structural one
                                      : (uint8_t)(pick(2) ? 0xff : 0x00); break;
@@ -150,6 +158,46 @@ int main(int argc, const char** argv)
         }
     }
     printf("cube: %d corrupted looks, %d still parsed\n", ct, cl);
+
+    // --- deep nesting: the parsers recurse, so depth must be refused -------
+    // Random corruption almost never produces this; a hostile file would.
+    const size_t kDeep = 300000;
+    int fails = 0;
+    {
+        const std::string opens[] = {std::string(kDeep, '['), std::string(kDeep, '{'),
+                                     [&] { std::string s; for (size_t i = 0; i < kDeep; ++i) s += "{\"a\":"; return s; }(),
+                                     "{\"effects\":" + std::string(kDeep, '[')};
+        for (const auto& j : opens) {
+            EffectHost host;
+            host.resize(64, 36);
+            std::string err;
+            if (loadJsonPreset(host, j, &err)) { printf("FAIL: deeply nested JSON loaded\n"); ++fails; }
+        }
+    }
+    {
+        // The same through an effect, the way a preset file delivers a script:
+        // it must be refused at compile time and the effect must still render.
+        const std::string deep[] = {
+            "x=" + std::string(kDeep, '(') + "1" + std::string(kDeep, ')'),
+            "x=" + std::string(kDeep, '-') + "1",
+            [&] { std::string s = "x=1"; for (size_t i = 0; i < kDeep; ++i) s += "+1"; return s; }(),
+            [&] { std::string s = "x=1"; for (size_t i = 0; i < kDeep; ++i) s += "^1"; return s; }(),
+            [&] { std::string s = "x="; for (size_t i = 0; i < kDeep; ++i) s += "sin("; return s + "1"; }(),
+        };
+        for (const auto& script : deep) {
+            auto ss = std::make_unique<SuperscopeEffect>();
+            ss->setScripts(script, script, script, script);
+            auto dm = std::make_unique<DynamicMovementEffect>();
+            dm->setScripts(script, script, script, script);
+            EffectHost host;
+            host.resize(64, 36);
+            host.add(std::move(ss));
+            host.add(std::move(dm));
+            renderTwo(host);
+        }
+    }
+    printf("deep: nesting %zu levels deep refused by the JSON and script parsers\n", kDeep);
+    if (fails) { printf("parse_selftest: %d FAILURE(S)\n", fails); return 1; }
 
     printf("parse_selftest: ALL PASS (nothing crashed)\n");
     return 0;
