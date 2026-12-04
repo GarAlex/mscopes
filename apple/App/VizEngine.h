@@ -32,6 +32,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSInteger tapRestarts;
 /// Frames rendered since capture started (the render loop's own counter).
 @property (nonatomic, readonly) unsigned long long renderedFrames;
+/// Audio source selection: "auto" (Auto-Lock), "all", or a bundle ID.
+@property (nonatomic, copy) NSString *listenTarget;
+/// Display name of the currently locked/active app (empty when idle or "all").
+@property (nonatomic, readonly, copy) NSString *activeSourceName;
+/// Currently playing apps as "bundleId|Display Name", sorted by display name.
+@property (nonatomic, readonly, copy) NSArray<NSString *> *availableSources;
 
 /// Log-spaced spectrum bands of the latest frame as display-ready bar
 /// heights (0..1, balanced across the spectrum), for small meters such as

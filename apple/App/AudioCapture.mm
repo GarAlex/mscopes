@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -20,7 +21,9 @@ struct TapSlot {
     std::unique_ptr<viz::SystemAudioTap> tap;
     AudioObjectID proc = kAudioObjectUnknown;
     std::string name;                          // bundle id, kept for the log after the process is gone
+    std::string displayName;                   // human-friendly app name for the UI
     int index = 0;                             // analyzer slot
+    std::atomic<bool> feeds{true};             // whether this slot pushes into the analyzer
     std::atomic<float> peak{0};                // raw level, decays
     std::atomic<bool> hadSignal{false};        // produced audio since (re)open
     CFTimeInterval lastRestart = 0;
@@ -28,24 +31,43 @@ struct TapSlot {
     int blindRetries = 0;                      // re-opens of a tap that never had signal
 };
 
-std::string procName(AudioObjectID proc)
+void procInfo(AudioObjectID proc, std::string& bundleId, std::string& displayName)
 {
+    bundleId.clear();
+    displayName.clear();
     CFStringRef bid = nullptr; UInt32 sz = sizeof(bid);
     AudioObjectPropertyAddress ba = { kAudioProcessPropertyBundleID,
         kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
-    std::string name;
     if (AudioObjectGetPropertyData(proc, &ba, 0, nullptr, &sz, &bid) == noErr && bid) {
-        name = [(__bridge NSString*)bid UTF8String] ?: "";
+        bundleId = [(__bridge NSString*)bid UTF8String] ?: "";
         CFRelease(bid);
     }
-    if (name.empty()) {
-        pid_t pid = 0; sz = sizeof(pid);
-        AudioObjectPropertyAddress pa = { kAudioProcessPropertyPID,
-            kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
-        AudioObjectGetPropertyData(proc, &pa, 0, nullptr, &sz, &pid);
-        name = "pid " + std::to_string(pid);
+    pid_t pid = 0; sz = sizeof(pid);
+    AudioObjectPropertyAddress pa = { kAudioProcessPropertyPID,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioObjectGetPropertyData(proc, &pa, 0, nullptr, &sz, &pid);
+
+    if (pid > 0) {
+        NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (app.localizedName.length > 0) displayName = app.localizedName.UTF8String;
     }
-    return name;
+    if (displayName.empty() && !bundleId.empty()) {
+        NSString* nsBid = [NSString stringWithUTF8String:bundleId.c_str()];
+        NSRunningApplication* app = [NSRunningApplication runningApplicationsWithBundleIdentifier:nsBid].firstObject;
+        if (app.localizedName.length > 0) {
+            displayName = app.localizedName.UTF8String;
+        } else if (NSURL* url = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:nsBid]) {
+            NSString* dn = [[NSFileManager defaultManager] displayNameAtPath:url.path];
+            if ([dn hasSuffix:@".app"]) dn = [dn substringToIndex:dn.length - 4];
+            if (dn.length > 0) displayName = dn.UTF8String;
+        }
+    }
+    if (bundleId.empty()) bundleId = "pid " + std::to_string(pid);
+    if (displayName.empty()) {
+        size_t dot = bundleId.rfind('.');
+        displayName = (dot != std::string::npos && dot + 1 < bundleId.size())
+                    ? bundleId.substr(dot + 1) : bundleId;
+    }
 }
 
 bool processRunningOutput(AudioObjectID proc)
@@ -74,6 +96,14 @@ bool processRunningOutput(AudioObjectID proc)
     AudioObjectPropertyListenerBlock _defaultDeviceListener;
     unsigned              _procGen;        // coalesces bursts of process events
     double                _lastOpenMs;     // how long the last tap took to open (main thread)
+    // Source selection & Auto-Lock state.
+    NSString*             _listenTarget;
+    NSArray<NSString*>*   _availableSources;
+    std::vector<AudioObjectID> _lastAllProcs;
+    AudioObjectID         _lockedProc;
+    AudioObjectID         _lockCandidateProc;
+    CFTimeInterval        _lockCandidateSince;
+    CFTimeInterval        _lockedSilentSince;
 }
 
 - (instancetype)initWithAnalyzer:(viz::Analyzer *)analyzer
@@ -81,6 +111,10 @@ bool processRunningOutput(AudioObjectID proc)
     if ((self = [super init])) {
         _analyzer = analyzer;
         _cbs = 0;
+        _listenTarget = @"auto";
+        _availableSources = @[];
+        _lockedProc = kAudioObjectUnknown;
+        _lockCandidateProc = kAudioObjectUnknown;
     }
     return self;
 }
@@ -90,10 +124,50 @@ bool processRunningOutput(AudioObjectID proc)
 - (unsigned long long)callbacks { return _cbs.load(); }
 - (NSUInteger)tapCount { return _slots.size(); }
 
+- (NSString *)listenTarget { return _listenTarget; }
+
+- (void)setListenTarget:(NSString *)target
+{
+    NSString* norm = target.length > 0 ? [target copy] : @"auto";
+    if ([norm isEqualToString:_listenTarget]) return;
+    _listenTarget = norm;
+    _lockedProc = kAudioObjectUnknown;
+    _lockCandidateProc = kAudioObjectUnknown;
+    _lockCandidateSince = 0;
+    _lockedSilentSince = 0;
+    wvLog("audio source set to: %s", _listenTarget.UTF8String);
+    if (_capturing) [self reconcileTapsBecause:"audio source changed"];
+}
+
+- (NSString *)activeSourceName
+{
+    if ([_listenTarget isEqualToString:@"auto"]) {
+        if (_lockedProc != kAudioObjectUnknown) {
+            for (auto& sl : _slots)
+                if (sl->proc == _lockedProc) return [NSString stringWithUTF8String:sl->displayName.c_str()];
+        }
+        return @"";
+    }
+    if ([_listenTarget isEqualToString:@"all"]) return @"";
+    if (!_slots.empty()) return [NSString stringWithUTF8String:_slots[0]->displayName.c_str()];
+    return @"";
+}
+
+- (NSArray<NSString *> *)availableSources { return _availableSources; }
+
 - (float)inputPeak
 {
     float m = 0.f;
-    for (auto& sl : _slots) m = std::max(m, sl->peak.load());
+    bool anyFeeding = false;
+    for (auto& sl : _slots) {
+        if (sl->feeds.load(std::memory_order_relaxed)) {
+            anyFeeding = true;
+            m = std::max(m, sl->peak.load());
+        }
+    }
+    if (!anyFeeding) {
+        for (auto& sl : _slots) m = std::max(m, sl->peak.load());
+    }
     return m;
 }
 
@@ -123,6 +197,10 @@ bool processRunningOutput(AudioObjectID proc)
 {
     [self removeListeners];
     _slots.clear();
+    _lockedProc = kAudioObjectUnknown;
+    _lockCandidateProc = kAudioObjectUnknown;
+    _lockCandidateSince = 0;
+    _lockedSilentSince = 0;
     _capturing = NO;
 }
 
@@ -149,7 +227,8 @@ bool processRunningOutput(AudioObjectID proc)
     auto tap = std::make_unique<viz::SystemAudioTap>(
         [an, cbs, sp, idx](const float* interleaved, int frames, int channels, double sr) {
             (void)sr;
-            an->push(idx, interleaved, frames, channels);
+            if (sp->feeds.load(std::memory_order_relaxed))
+                an->push(idx, interleaved, frames, channels);
             float m = 0.f;
             for (int i = 0, n = frames * channels; i < n; ++i) m = std::max(m, std::fabs(interleaved[i]));
             sp->peak.store(std::max(m, sp->peak.load() * 0.9f));
@@ -174,12 +253,127 @@ bool processRunningOutput(AudioObjectID proc)
     return YES;
 }
 
+- (void)refreshAvailableSources:(const std::vector<AudioObjectID>&)allProcs
+{
+    std::map<std::string, std::string> byId;
+    for (AudioObjectID p : allProcs) {
+        std::string bid, disp;
+        procInfo(p, bid, disp);
+        if (byId.find(bid) == byId.end()) byId[bid] = disp;
+    }
+    NSMutableArray<NSString*>* list = [NSMutableArray arrayWithCapacity:byId.size()];
+    for (const auto& [bid, disp] : byId) {
+        [list addObject:[NSString stringWithFormat:@"%s|%s", bid.c_str(), disp.c_str()]];
+    }
+    [list sortUsingComparator:^NSComparisonResult(NSString* x, NSString* y) {
+        NSArray<NSString*>* px = [x componentsSeparatedByString:@"|"];
+        NSArray<NSString*>* py = [y componentsSeparatedByString:@"|"];
+        NSString* nx = px.count > 1 ? px[1] : x;
+        NSString* ny = py.count > 1 ? py[1] : y;
+        return [nx localizedCaseInsensitiveCompare:ny];
+    }];
+    _availableSources = [list copy];
+}
+
+- (void)updateAutoLock:(CFTimeInterval)now
+{
+    if (![_listenTarget isEqualToString:@"auto"]) {
+        _lockedProc = kAudioObjectUnknown;
+        _lockCandidateProc = kAudioObjectUnknown;
+        _lockCandidateSince = 0;
+        _lockedSilentSince = 0;
+        for (auto& sl : _slots) sl->feeds.store(true, std::memory_order_relaxed);
+        return;
+    }
+
+    static constexpr float kActiveThresh = 0.004f;
+    static constexpr float kSilentThresh = 0.002f;
+    static constexpr double kLockDelay = 0.5;
+    static constexpr double kReleaseSilent = 5.0;
+
+    TapSlot* locked = nullptr;
+    if (_lockedProc != kAudioObjectUnknown) {
+        for (auto& sl : _slots) {
+            if (sl->proc == _lockedProc) { locked = sl.get(); break; }
+        }
+        if (!locked) {
+            _lockedProc = kAudioObjectUnknown;
+            _lockedSilentSince = 0;
+            wvLog("audio lock released: process stopped playing");
+        }
+    }
+
+    TapSlot* best = nullptr;
+    float bestPeak = kActiveThresh;
+    for (auto& sl : _slots) {
+        float pk = sl->peak.load();
+        if (pk >= bestPeak) { bestPeak = pk; best = sl.get(); }
+    }
+
+    if (locked) {
+        if (locked->peak.load() < kSilentThresh) {
+            if (_lockedSilentSince == 0) _lockedSilentSince = now;
+            else if (now - _lockedSilentSince >= kReleaseSilent) {
+                if (best && best != locked) {
+                    wvLog("audio lock switched: %s -> %s", locked->displayName.c_str(), best->displayName.c_str());
+                    _lockedProc = best->proc;
+                    _lockedSilentSince = 0;
+                    locked = best;
+                } else {
+                    wvLog("audio lock released: %s silent for %.0f s", locked->displayName.c_str(), now - _lockedSilentSince);
+                    _lockedProc = kAudioObjectUnknown;
+                    _lockedSilentSince = 0;
+                    locked = nullptr;
+                }
+            }
+        } else {
+            _lockedSilentSince = 0;
+        }
+    }
+
+    if (!locked) {
+        if (best) {
+            if (_lockCandidateProc != best->proc) {
+                _lockCandidateProc = best->proc;
+                _lockCandidateSince = now;
+            } else if (now - _lockCandidateSince >= kLockDelay) {
+                _lockedProc = best->proc;
+                _lockedSilentSince = 0;
+                locked = best;
+                wvLog("audio locked -> %s (%s)", best->displayName.c_str(), best->name.c_str());
+            }
+        } else {
+            _lockCandidateProc = kAudioObjectUnknown;
+            _lockCandidateSince = 0;
+        }
+    }
+
+    for (auto& sl : _slots)
+        sl->feeds.store(!locked || sl.get() == locked, std::memory_order_relaxed);
+}
+
 /// Bring the taps in line with the processes producing output: one tap per
 /// process, taps of processes that stopped are closed, healthy ones are
 /// left alone. Returns the number of taps now open.
 - (NSInteger)reconcileTapsBecause:(const char*)why
 {
-    auto wanted = viz::SystemAudioTap::runningOutputProcesses();
+    auto allProcs = viz::SystemAudioTap::runningOutputProcesses();
+    _lastAllProcs = allProcs;
+    [self refreshAvailableSources:allProcs];
+
+    std::vector<AudioObjectID> wanted;
+    const BOOL filterByApp = ![_listenTarget isEqualToString:@"auto"] && ![_listenTarget isEqualToString:@"all"];
+    if (filterByApp) {
+        const std::string target = _listenTarget.UTF8String ?: "";
+        for (AudioObjectID p : allProcs) {
+            std::string bid, disp;
+            procInfo(p, bid, disp);
+            if (bid == target) wanted.push_back(p);
+        }
+    } else {
+        wanted = allProcs;
+    }
+
     if (wanted.size() > (size_t)viz::Analyzer::kSlots) wanted.resize(viz::Analyzer::kSlots);
     for (auto it = _slots.begin(); it != _slots.end();) {
         if (std::find(wanted.begin(), wanted.end(), (*it)->proc) == wanted.end()) {
@@ -197,7 +391,7 @@ bool processRunningOutput(AudioObjectID proc)
         if (have) continue;
         auto sl = std::make_unique<TapSlot>();
         sl->proc = p;
-        sl->name = procName(p);
+        procInfo(p, sl->name, sl->displayName);
         sl->index = [self freeSlotIndex];
         if (sl->index < 0) break;
         if ([self openSlot:sl.get() err:err]) {
@@ -208,6 +402,7 @@ bool processRunningOutput(AudioObjectID proc)
             wvLog("tap open FAILED for %s: %s", sl->name.c_str(), err.c_str());
         }
     }
+    [self updateAutoLock:CACurrentMediaTime()];
     _cbsSeen   = _cbs.load();
     _cbsSeenAt = CACurrentMediaTime();
     return (NSInteger)_slots.size();
@@ -273,6 +468,7 @@ bool processRunningOutput(AudioObjectID proc)
 - (void)supervise:(CFTimeInterval)now
 {
     if (!_capturing) return;
+    [self updateAutoLock:now];
     // Per-tap safety net: a tap that produced audio and then went silent for
     // 1.5 s while its process still reports playing is dead (the macOS 26
     // dropout) — a fresh one is back at once; a track gap costs at most one
@@ -340,11 +536,8 @@ bool processRunningOutput(AudioObjectID proc)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             WVAudioCapture* me2 = weakSelf; if (!me2 || gen != me2->_procGen || !me2->_capturing) return;
             auto now = viz::SystemAudioTap::runningOutputProcesses();
-            std::vector<AudioObjectID> have;
-            for (auto& sl : me2->_slots) have.push_back(sl->proc);
-            std::sort(have.begin(), have.end());
-            if (now != have) {
-                wvLog("event: playing processes changed (%zu -> %zu)", have.size(), now.size());
+            if (now != me2->_lastAllProcs) {
+                wvLog("event: playing processes changed (%zu -> %zu)", me2->_lastAllProcs.size(), now.size());
                 [me2 reconcileTapsBecause:"playing processes changed"];
             }
         });

@@ -572,6 +572,10 @@ static NSString* safeNS(const std::string& s)
 
 - (NSInteger)tapRestarts { return _capture.tapRestarts; }
 - (unsigned long long)renderedFrames { return _frames; }
+- (NSString *)listenTarget { return _capture.listenTarget; }
+- (void)setListenTarget:(NSString *)target { _capture.listenTarget = target; }
+- (NSString *)activeSourceName { return _capture.activeSourceName; }
+- (NSArray<NSString *> *)availableSources { return _capture.availableSources; }
 
 - (BOOL)start:(NSError **)error
 {
@@ -598,7 +602,6 @@ static NSString* safeNS(const std::string& s)
     NSString* ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     wvLog("capture started: %.0f Hz, %d ch, app %s", _capture.sampleRate, _capture.channels, ver ? ver.UTF8String : "?");
 
-    _lastTick = 0;
     _tickPending = false;
     [self startDisplayLink];
     _supervisor = [NSTimer timerWithTimeInterval:0.5 target:self selector:@selector(supervise)

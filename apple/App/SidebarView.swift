@@ -46,6 +46,29 @@ struct AudioSection: View {
                 if let e = model.lastError {
                     Text(e).font(.caption2).foregroundStyle(.red).lineLimit(3)
                 }
+                HStack(spacing: 6) {
+                    Text("Source").font(.caption).foregroundStyle(.secondary)
+                    Picker("", selection: $model.listenTarget) {
+                        Text("Auto (lock active)").tag("auto")
+                        Text("All playing apps").tag("all")
+                        if !model.audioSources.isEmpty || (model.listenTarget != "auto" && model.listenTarget != "all") {
+                            Divider()
+                            ForEach(model.audioSources) { src in
+                                Text(src.name).tag(src.id)
+                            }
+                            if model.listenTarget != "auto", model.listenTarget != "all",
+                               !model.audioSources.contains(where: { $0.id == model.listenTarget }) {
+                                Text("\(model.pinnedSourceDisplayName) (offline)").tag(model.listenTarget)
+                            }
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .font(.caption)
+                }
+                if model.capturing, let note = sourceStatusNote {
+                    Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
                 HStack {
                     Button(model.capturing ? "Stop" : "Start") {
                         model.capturing ? model.stop() : model.start()
@@ -54,6 +77,18 @@ struct AudioSection: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var sourceStatusNote: String? {
+        if model.listenTarget == "auto" {
+            return model.activeSourceName.isEmpty
+                ? "Auto-lock: waiting for active audio"
+                : "Locked to \(model.activeSourceName)"
+        }
+        if model.listenTarget == "all" { return nil }
+        return model.activeSourceName.isEmpty
+            ? "Waiting for \(model.pinnedSourceDisplayName)…"
+            : "Listening to \(model.activeSourceName)"
     }
 }
 

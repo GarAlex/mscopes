@@ -57,6 +57,49 @@ final class EngineModel: ObservableObject {
         }
     }
 
+    // Audio source selection ("auto" = Auto-Lock, "all", or a bundle ID).
+    struct AudioSource: Identifiable, Equatable {
+        let id: String       // bundle ID
+        let name: String     // display name
+    }
+    @Published var listenTarget: String = UserDefaults.standard.string(forKey: "audio.listenTarget") ?? "auto" {
+        didSet {
+            UserDefaults.standard.set(listenTarget, forKey: "audio.listenTarget")
+            if let src = audioSources.first(where: { $0.id == listenTarget }) {
+                listenTargetName = src.name
+            }
+            engine.listenTarget = listenTarget
+            syncAudioSources()
+        }
+    }
+    @Published var listenTargetName: String = UserDefaults.standard.string(forKey: "audio.listenTargetName") ?? "" {
+        didSet { UserDefaults.standard.set(listenTargetName, forKey: "audio.listenTargetName") }
+    }
+    @Published var activeSourceName: String = ""
+    @Published var audioSources: [AudioSource] = []
+
+    var pinnedSourceDisplayName: String {
+        if let src = audioSources.first(where: { $0.id == listenTarget }) { return src.name }
+        if !listenTargetName.isEmpty { return listenTargetName }
+        return listenTarget.split(separator: ".").last.map(String.init) ?? listenTarget
+    }
+
+    private func syncAudioSources() {
+        let active = engine.activeSourceName
+        if activeSourceName != active { activeSourceName = active }
+        let list: [AudioSource] = engine.availableSources.compactMap { entry in
+            let parts = entry.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { return nil }
+            return AudioSource(id: parts[0], name: parts[1])
+        }
+        if audioSources != list { audioSources = list }
+        if listenTarget != "auto", listenTarget != "all",
+           let src = list.first(where: { $0.id == listenTarget }),
+           listenTargetName != src.name {
+            listenTargetName = src.name
+        }
+    }
+
     // Controls bound to the UI.
     @Published var sensitivity: Float = 1.0 { didSet { engine.sensitivity = sensitivity } }
     // 0 stretch (classic AVS), 1 fill (round shapes; default), 2 fit
@@ -111,6 +154,7 @@ final class EngineModel: ObservableObject {
 
     init() {
         picture = PictureModel(engine: engine)
+        engine.listenTarget = listenTarget
         presetNames = engine.presetNames.enumerated().map { i, raw in
             let p = raw.split(separator: "|").map(String.init)
             return PresetEntry(id: i, name: p.first ?? raw,
@@ -541,6 +585,7 @@ final class EngineModel: ObservableObject {
             lastError = nil
             sampleRate = engine.sampleRate
             channels = engine.channels
+            syncAudioSources()
             // WV_POLL_HZ overrides the readout rate (diagnostic knob; 1 = near-static UI).
             let pollHz = Double(ProcessInfo.processInfo.environment["WV_POLL_HZ"] ?? "") ?? 15
             poll = Timer.scheduledTimer(withTimeInterval: 1.0 / pollHz, repeats: true) { [weak self] _ in
@@ -570,6 +615,7 @@ final class EngineModel: ObservableObject {
         if tapRestarts != engine.tapRestarts { tapRestarts = engine.tapRestarts }
         if sampleRate != engine.sampleRate { sampleRate = engine.sampleRate }
         if channels != engine.channels { channels = engine.channels }
+        syncAudioSources()
         if picture.highResReduced != engine.highResolutionReduced {
             picture.highResReduced = engine.highResolutionReduced
         }

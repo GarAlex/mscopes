@@ -41,6 +41,14 @@ namespace viz { class Analyzer; }
 /// Frames the engine has rendered; only for the log lines written here.
 @property (nonatomic) unsigned long long renderedFrames;
 
+/// Audio source selection: "auto" (Auto-Lock active app, default), "all"
+/// (mix all playing apps), or a specific app's bundle ID.
+@property (nonatomic, copy) NSString *listenTarget;
+/// Display name of the currently locked/active app (empty when idle or "all").
+@property (nonatomic, readonly, copy) NSString *activeSourceName;
+/// Currently playing apps as "bundleId|Display Name", sorted by display name.
+@property (nonatomic, readonly, copy) NSArray<NSString *> *availableSources;
+
 /// Every render tick: the tap delivers callbacks continuously, silence
 /// included, so none for 3 s means it died; re-open (at most every 5 s).
 - (void)watchdog:(CFTimeInterval)now;
