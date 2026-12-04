@@ -19,7 +19,7 @@ void TrailsEffect::render(Framebuffer& cur, const Framebuffer& prev,
 {
     const int m = std::clamp((int)std::lround(mode), 0, 2);
     if (cur.px.size() != prev.px.size() || cur.px.empty()) {
-        if (m == 2 && !cur.px.empty()) cur.clear();      // fade from nothing: black
+        if (m == 2 && !cur.px.empty()) { gpu::syncToCpu(cur); cur.clear(); }  // fade from nothing: black
         return;
     }
 

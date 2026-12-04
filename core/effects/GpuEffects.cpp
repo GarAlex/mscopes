@@ -185,7 +185,7 @@ void PixelShaderEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
     _time = ctx.time;
     runFrameScripts(a);
 
-    if (_transpiledFrom != _sPoint || _msl.empty()) {
+    if (_transpiledFrom != _sPoint || (_msl.empty() && _error.empty())) {
         eel::MslResult res = eel::transpileToMsl(_pPoint, {
             {_x, "x"}, {_y, "y"}, {_d, "d"}, {_r, "r"},
             {_red, "red"}, {_green, "green"}, {_blue, "blue"},

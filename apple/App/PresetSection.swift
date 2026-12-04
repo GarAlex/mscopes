@@ -13,6 +13,10 @@ struct PresetSection: View {
         GroupBox("Preset") {
             VStack(alignment: .leading, spacing: 6) {
                 Picker("", selection: $model.currentPreset) {
+                    if model.currentPreset < 0 {
+                        Text(model.currentPresetTitle.isEmpty ? "Custom" : model.currentPresetTitle).tag(-1)
+                        Divider()
+                    }
                     Section("Classic style") {
                         ForEach(model.presetNames.filter { !$0.modern }) { p in
                             Text(p.name).tag(p.id)

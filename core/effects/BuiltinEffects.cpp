@@ -46,6 +46,9 @@ void FeedbackWarp::render(Framebuffer& cur, const Framebuffer& prev,
         gpu::feedbackWarp(cur, prev, ca, sa, decay);
         return;
     }
+    if (prev.w <= 0 || prev.h <= 0) return;
+    gpu::syncToCpu(cur);
+    gpu::syncToCpu(const_cast<Framebuffer&>(prev));
 
     float px[4];
     for (int y = 0; y < H; ++y) {

@@ -281,8 +281,9 @@ void WaterBumpEffect::sineBlob(int x, int y, int radius, float height) {
             int square = cy * cy + cx * cx;
             if (square < radsq) {
                 float dist = std::sqrt((float)square * length);
+                float angle = dist * (3.14159265f / 1024.f);
                 buf[(size_t)W * (cy + y) + cx + x] +=
-                    (std::cos(dist) + 65535.f) * height * (1.f / 524288.f);
+                    (std::cos(angle) + 1.f) * height * (65535.f / 524288.f);
             }
         }
     }

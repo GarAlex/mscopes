@@ -10,9 +10,9 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var model: EngineModel
-    @State private var isFullscreen = false
     @State private var hoveringVisual = false
 
+    private var isFullscreen: Bool { model.isFullscreen }
     private var widget: Bool { model.widgetMode }
     private var minSize: CGSize { widget ? CGSize(width: 160, height: 90) : CGSize(width: 480, height: 320) }
 
@@ -34,10 +34,18 @@ struct ContentView: View {
         // so the system's permission prompt doesn't arrive unexplained.
         .onAppear { if model.audioIntroSeen { model.start() } }
         .onDisappear { model.stop() }
-        // Leaving macOS fullscreen (Esc or the green button) restores the controls.
+        // Track macOS fullscreen transitions for the main visualizer window
+        // (whether entered via our button, the green traffic light, or ⌃⌘F).
         .onReceive(NotificationCenter.default.publisher(
-            for: NSWindow.willExitFullScreenNotification)) { _ in
-            isFullscreen = false
+            for: NSWindow.willEnterFullScreenNotification)) { note in
+            guard let win = note.object as? NSWindow, win === model.engine.renderView.window else { return }
+            model.isFullscreen = true
+            NSCursor.setHiddenUntilMouseMoves(true)
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSWindow.willExitFullScreenNotification)) { note in
+            guard let win = note.object as? NSWindow, win === model.engine.renderView.window else { return }
+            model.isFullscreen = false
         }
     }
 
@@ -79,6 +87,8 @@ struct ContentView: View {
             Divider()
             if widget {
                 Button("Leave Widget Mode") { model.widgetMode = false }
+            } else if isFullscreen {
+                Button("Exit Fullscreen") { model.engine.renderView.window?.toggleFullScreen(nil) }
             } else {
                 Button("Widget Mode") { model.widgetMode = true }
                 Button(model.showSidebar ? "Hide Sidebar" : "Show Sidebar") { model.showSidebar.toggle() }
@@ -96,10 +106,10 @@ struct ContentView: View {
     }
 
     private func enterFullscreen() {
-        isFullscreen = true
-        NSCursor.setHiddenUntilMouseMoves(true)
-        if let window = NSApp.keyWindow ?? NSApp.mainWindow,
-           !window.styleMask.contains(.fullScreen) {
+        guard !widget, let window = model.engine.renderView.window else { return }
+        if !window.styleMask.contains(.fullScreen) {
+            model.isFullscreen = true
+            NSCursor.setHiddenUntilMouseMoves(true)
             window.toggleFullScreen(nil)
         }
     }

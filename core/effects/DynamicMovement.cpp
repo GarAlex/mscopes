@@ -50,7 +50,9 @@ void DynamicMovementEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/
 
     // (Re)load example / recompile custom scripts.
     int ex = (int)example;
-    if (example >= 0.f && ex != _compiledExample) {
+    if (example < 0.f) {
+        _compiledExample = -1;
+    } else if (ex != _compiledExample) {
         ex = std::clamp(ex, 0, kNumDynamicMovementExamples - 1);
         const auto& e = kDynamicMovementExamples[ex];
         _sInit = e.init; _sFrame = e.frame; _sBeat = e.beat; _sPoint = e.point;

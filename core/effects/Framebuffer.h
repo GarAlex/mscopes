@@ -74,6 +74,9 @@ struct Framebuffer {
     // memset per list per frame and wiped Ignore-input lists' feedback.
     void resize(int W, int H) {
         if (w == W && h == H && px.size() == (size_t)W * H * 4) return;
+        // Flush and detach any GPU wrapper before mutating or shrinking storage
+        // (shrinking reuses capacity without triggering PageAllocator::deallocate).
+        if (!px.empty() && gFramebufferMemoryFreed) gFramebufferMemoryFreed(px.data());
         w = W; h = H; px.assign((size_t)W * H * 4, 0.f);
     }
     void clear(float r=0,float g=0,float b=0,float a=1) {
@@ -93,6 +96,9 @@ struct Framebuffer {
 
     // Bilinear sample at pixel coordinates (clamped to edges). out = rgba.
     void sample(float fx, float fy, float out[4]) const {
+        if (w <= 0 || h <= 0) { out[0] = out[1] = out[2] = 0.f; out[3] = 1.f; return; }
+        if (!(fx >= 0.f)) fx = 0.f;
+        if (!(fy >= 0.f)) fy = 0.f;
         fx = std::clamp(fx, 0.f, (float)(w - 1));
         fy = std::clamp(fy, 0.f, (float)(h - 1));
         int x0 = (int)fx, y0 = (int)fy;

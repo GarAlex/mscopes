@@ -10,7 +10,7 @@ struct MScopesApp: App {
     @StateObject private var model = EngineModel()
 
     var body: some Scene {
-        WindowGroup {
+        Window("MScopes", id: "main") {
             ContentView()
                 .environmentObject(model)
                 // Files opened from Finder (Open With, double-click, a drop on
@@ -47,9 +47,10 @@ struct PresetCommands: Commands {
         CommandGroup(after: .sidebar) {
             Button(model.showSidebar ? "Hide Sidebar" : "Show Sidebar") { model.showSidebar.toggle() }
                 .keyboardShortcut("s", modifiers: [.control, .command])
-                .disabled(model.widgetMode)
+                .disabled(model.widgetMode || model.isFullscreen)
             Button(model.widgetMode ? "Leave Widget Mode" : "Widget Mode") { model.widgetMode.toggle() }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
+                .disabled(model.isFullscreen)
             Divider()
             Button("Picture…") { openWindow(id: PictureWindow.windowID) }
                 .keyboardShortcut("p", modifiers: [.command, .option])

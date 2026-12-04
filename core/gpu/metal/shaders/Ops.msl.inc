@@ -157,7 +157,7 @@ kernel void fx_lens(texture2d<float, access::sample> src [[texture(0)]],
     float2 d = (float2(g) - c) / (H * 0.5);
     float r = length(d);
     // remap radius: fisheye compresses edges (sample closer to center)
-    float k = 1.0 + p[0] * r * r;
+    float k = max(0.05, 1.0 + p[0] * r * r);
     float2 uv = ((d / k) * (H * 0.5) + c) / float2(W, H);
     dst.write(float4(src.sample(smp, uv).rgb, 1.0), g);
 }

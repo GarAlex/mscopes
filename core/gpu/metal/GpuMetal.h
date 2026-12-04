@@ -110,6 +110,9 @@ struct Ctx {
         td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         td.storageMode = MTLStorageModePrivate;
         for (auto& t : tex) {
+#if !__has_feature(objc_arc)
+            [t release];
+#endif
             t = [dev newTextureWithDescriptor:td];
             if (!t) return false;
         }

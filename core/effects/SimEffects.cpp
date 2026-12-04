@@ -122,6 +122,7 @@ void FlowParticlesEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
     p.reset = !_started;
     _started = true;
     if (gpu::available() && gpu::flowParticles(_gpu, cur, p, overflowFor(cur))) return;
+    gpu::syncToCpu(cur);
     renderCpu(cur, p);
 }
 
@@ -267,6 +268,7 @@ void FluidEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
     p.splats = sp.data();
     p.nSplats = (int)sp.size();
     if (gpu::available() && gpu::fluid(_gpu, cur, p, overflowFor(cur))) return;
+    gpu::syncToCpu(cur);
     renderCpu(cur, p);
 }
 
@@ -431,6 +433,7 @@ void ReactionDiffusionEffect::render(Framebuffer& cur, const Framebuffer& /*prev
     p.emboss = emboss * (1.f + 0.8f * pulse * _hit);
     p.reset = reset;
     if (gpu::available() && gpu::reactionDiffusion(_gpu, cur, p)) return;
+    gpu::syncToCpu(cur);
     renderCpu(cur, p, reset);
 }
 

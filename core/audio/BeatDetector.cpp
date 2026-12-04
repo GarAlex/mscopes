@@ -9,7 +9,13 @@ namespace viz {
 
 void BeatDetector::reset()
 {
+    const float sens = sensitivity;
+    const double refrac = refractorySeconds;
+    const float floor = silenceFloor;
     *this = BeatDetector{};
+    sensitivity = sens;
+    refractorySeconds = refrac;
+    silenceFloor = floor;
 }
 
 bool BeatDetector::process(float energy, double dt)

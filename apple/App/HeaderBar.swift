@@ -114,7 +114,7 @@ struct WidgetControls: View {
                 model.widgetMode = false
             }
             HeaderButton(symbol: "xmark", help: "Close (⌘W)") {
-                NSApp.keyWindow?.close()
+                model.engine.renderView.window?.close()
             }
         }
         .padding(6)

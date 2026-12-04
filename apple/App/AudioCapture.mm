@@ -140,6 +140,8 @@ bool processRunningOutput(AudioObjectID proc)
 - (BOOL)openSlot:(TapSlot*)slot err:(std::string&)err
 {
     slot->tap.reset();
+    slot->peak.store(0.f);
+    slot->hadSignal.store(false);
     viz::Analyzer* an = _analyzer;
     std::atomic<unsigned long long>* cbs = &_cbs;
     TapSlot* sp = slot;
@@ -163,10 +165,10 @@ bool processRunningOutput(AudioObjectID proc)
     slot->tap = std::move(tap);
     slot->lastRestart = CACurrentMediaTime();
     slot->quietChecks = 0;
-    slot->peak.store(0.f);
-    slot->hadSignal.store(false);
-    if (_sampleRate <= 0) {
-        _sampleRate = slot->tap->sampleRate(); _channels = slot->tap->channels();
+    const double sr = slot->tap->sampleRate();
+    if (sr > 0 && (_sampleRate <= 0 || sr != _sampleRate)) {
+        _sampleRate = sr;
+        _channels = slot->tap->channels();
         _analyzer->setSampleRate(_sampleRate);
     }
     return YES;

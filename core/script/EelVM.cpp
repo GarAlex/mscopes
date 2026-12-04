@@ -428,6 +428,15 @@ Program compile(VM& vm, const std::string& src)
 //  Eval
 // ---------------------------------------------------------------------------
 static inline double truthy(double v) { return v != 0.0 ? 1.0 : 0.0; }
+static inline long long toInt64(double v)
+{
+    if (!std::isfinite(v)) return 0;
+    // Clamp strictly inside int64 range so conversion is defined and INT64_MIN % -1 cannot happen.
+    constexpr double kMax = 9000000000000000000.0;   // 9e18 < INT64_MAX
+    if (v >= kMax) return (long long)kMax;
+    if (v <= -kMax) return -(long long)kMax;
+    return (long long)v;
+}
 
 double Program::eval(int idx) const
 {
@@ -439,10 +448,10 @@ double Program::eval(int idx) const
         case OP_ADD:    return eval(n.a) + eval(n.b);
         case OP_SUB:    return eval(n.a) - eval(n.b);
         case OP_MUL:    return eval(n.a) * eval(n.b);
-        case OP_DIV:    { double b = eval(n.b); return b == 0.0 ? 0.0 : eval(n.a) / b; }
-        case OP_MOD:    { long long b = (long long)eval(n.b);
+        case OP_DIV:    { double a = eval(n.a), b = eval(n.b); return b == 0.0 ? 0.0 : a / b; }
+        case OP_MOD:    { long long a = toInt64(eval(n.a)), b = toInt64(eval(n.b));
                           if (b == 0) return 0.0;
-                          return (double)((long long)eval(n.a) % b); }
+                          return (double)(a % b); }
         case OP_POW:    return std::pow(eval(n.a), eval(n.b));
         case OP_NEG:    return -eval(n.a);
         case OP_LT:     return eval(n.a) <  eval(n.b) ? 1.0 : 0.0;
@@ -451,8 +460,8 @@ double Program::eval(int idx) const
         case OP_GE:     return eval(n.a) >= eval(n.b) ? 1.0 : 0.0;
         case OP_EQ:     return eval(n.a) == eval(n.b) ? 1.0 : 0.0;
         case OP_NE:     return eval(n.a) != eval(n.b) ? 1.0 : 0.0;
-        case OP_BITAND: return (double)((long long)eval(n.a) & (long long)eval(n.b));
-        case OP_BITOR:  return (double)((long long)eval(n.a) | (long long)eval(n.b));
+        case OP_BITAND: return (double)(toInt64(eval(n.a)) & toInt64(eval(n.b)));
+        case OP_BITOR:  return (double)(toInt64(eval(n.a)) | toInt64(eval(n.b)));
         case OP_TERNARY:return eval(n.a) != 0.0 ? eval(n.b) : eval(n.c);
         case OP_BUFASSIGN: {
             double idx = eval(n.a), v = eval(n.b);
@@ -494,7 +503,8 @@ double Program::eval(int idx) const
                           double t = 1.0 + std::exp(-v * c);
                           return t != 0.0 ? 1.0 / t : 0.0; }
         case FN_BAND:   return truthy(eval(n.a)) * truthy(eval(n.b));
-        case FN_BOR:    return (eval(n.a) != 0.0 || eval(n.b) != 0.0) ? 1.0 : 0.0;
+        case FN_BOR:    { double a = eval(n.a), b = eval(n.b);
+                          return (a != 0.0 || b != 0.0) ? 1.0 : 0.0; }
         case FN_BNOT:   return eval(n.a) == 0.0 ? 1.0 : 0.0;
         case FN_IF:     { double c = eval(n.a), t = eval(n.b), f = eval(n.c);
                           return c != 0.0 ? t : f; }   // eager, like ns-eel1
@@ -540,9 +550,9 @@ double Program::eval(int idx) const
             auto q = [&](double c) { return std::floor(clamp01(v * (1.0 + s * (c - 1.0))) * 255.0 + 0.5); };
             return q(r) * 65536.0 + q(g) * 256.0 + q(b2);
         }
-        case FN_GETR:   return (double)(((long long)eval(n.a) >> 16) & 255) / 255.0;
-        case FN_GETG:   return (double)(((long long)eval(n.a) >> 8) & 255) / 255.0;
-        case FN_GETB:   return (double)((long long)eval(n.a) & 255) / 255.0;
+        case FN_GETR:   return (double)((toInt64(eval(n.a)) >> 16) & 255) / 255.0;
+        case FN_GETG:   return (double)((toInt64(eval(n.a)) >> 8) & 255) / 255.0;
+        case FN_GETB:   return (double)(toInt64(eval(n.a)) & 255) / 255.0;
         case FN_MEGABUF: return *_vm->megabufSlot(eval(n.a));
         case FN_GMEGABUF:return *eel::VM::gmegabufSlot(eval(n.a));
         case FN_ASSIGN: {                    // assign(var-or-buf, value)

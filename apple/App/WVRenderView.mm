@@ -86,7 +86,9 @@
         _hud = [CATextLayer layer];
         _hud.font = (__bridge CFTypeRef)[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
         _hud.fontSize = 11;
-        _hud.foregroundColor = CGColorCreateGenericGray(1.0, 0.85);
+        CGColorRef fg = CGColorCreateGenericGray(1.0, 0.85);
+        _hud.foregroundColor = fg;
+        CGColorRelease(fg);
         _hud.anchorPoint = CGPointMake(0, 1);
         _hud.contentsScale = self.layer.contentsScale;
         [self.layer addSublayer:_hud];

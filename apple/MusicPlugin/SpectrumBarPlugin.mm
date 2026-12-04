@@ -226,6 +226,13 @@ static OSStatus VisualPluginHandler(OSType message, VisualPluginMessageInfo* mes
             os_log(gLog(), "CLEANUP: instance %p (pulses=%llu draws=%llu)",
                    (void*)d, d ? (unsigned long long)d->pulseCount : 0,
                    d ? (unsigned long long)d->drawCount : 0);
+            if (d && d->subview) {
+                d->subview.data = nil;
+                [d->subview stopAnimating];
+                [d->subview removeFromSuperview];
+                [d->subview release];
+                d->subview = nil;
+            }
             delete d;   // safe on nullptr
             break;
         }
@@ -237,6 +244,13 @@ static OSStatus VisualPluginHandler(OSType message, VisualPluginMessageInfo* mes
 
         case kVisualPluginActivateMessage: {
             if (!d) { status = paramErr; break; }
+            if (d->subview) {
+                d->subview.data = nil;
+                [d->subview stopAnimating];
+                [d->subview removeFromSuperview];
+                [d->subview release];
+                d->subview = nil;
+            }
             NSView* container = (NSView*)messageInfo->u.activateMessage.view;  // NSOpenGLView* -> NSView*
             d->destView = container;
             d->activateTime = CACurrentMediaTime();
@@ -255,6 +269,7 @@ static OSStatus VisualPluginHandler(OSType message, VisualPluginMessageInfo* mes
         case kVisualPluginDeactivateMessage: {
             os_log(gLog(), "DEACTIVATE: instance %p", (void*)d);
             if (d && d->subview) {
+                d->subview.data = nil;
                 [d->subview stopAnimating];      // invalidate timer → break retain cycle
                 [d->subview removeFromSuperview];
                 [d->subview release];

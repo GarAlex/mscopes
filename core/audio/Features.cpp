@@ -269,6 +269,7 @@ void AudioFeatures::process(const float* const* chans, int channels, int count, 
         float m = 0.f;
         for (int c = 0; c < kMaxChannels; ++c) {
             float v = chans[std::min(c, channels - 1)][i];
+            if (!std::isfinite(v)) v = 0.f;
             _hist[c][p] = v;
             m += v;
         }
@@ -285,7 +286,8 @@ void AudioFeatures::process(const float* const* chans, int channels, int count, 
     out.recentCount = rc;
     for (int c = 0; c < kMaxChannels; ++c) {
         const float* src = chans[std::min(c, channels - 1)] + (count - rc);
-        std::copy(src, src + rc, out.recent[c]);
+        for (int i = 0; i < rc; ++i)
+            out.recent[c][i] = std::isfinite(src[i]) ? src[i] : 0.f;
     }
 
     // ---- onsets, on fixed hops -------------------------------------------

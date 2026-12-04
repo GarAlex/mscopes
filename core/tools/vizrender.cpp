@@ -61,6 +61,7 @@ static bool readWav(const std::string& path, Wav& w)
     while (pos + 8 <= d.size()) {
         size_t sz = u32(pos + 4), body = pos + 8;
         if (!std::memcmp(d.data() + pos, "fmt ", 4)) {
+            if (body + 16 > d.size()) return false;
             fmt = (int)u16(body); w.channels = (int)u16(body + 2);
             w.rate = (int)u32(body + 4); bits = (int)u16(body + 14);
         } else if (!std::memcmp(d.data() + pos, "data", 4)) {
@@ -197,12 +198,12 @@ int main(int argc, const char** argv)
         }
         ctx.frame = i; ctx.time = i / (double)fps;
         host.renderFrame(f, ctx);
+        beatLevel = f.beat ? 1.f : beatLevel * 0.85f;
         if (lastOnly && i != frames - 1) continue;
         char name[64];
         snprintf(name, sizeof name, "/frame_%05d.png", i);
         const Framebuffer* toWrite = &host.currentSynced();
         if (usePicture) {
-            beatLevel = f.beat ? 1.f : beatLevel * 0.85f;
             pic.beat = beatLevel; pic.bass = std::min(1.f, f.bass * 1.6f); pic.frame = (uint32_t)i;
             pic.overflow = pic.hdr ? &host.overflow() : nullptr;
             if (!gpu::renderPicture(*toWrite, pic, DW, DH, rgba)) {

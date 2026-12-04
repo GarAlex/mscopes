@@ -61,6 +61,7 @@ static void jsonEscape(std::string& out, const std::string& s)
 
 static void jsonNumber(std::string& out, double v)
 {
+    if (!std::isfinite(v)) { out += "0"; return; }
     char buf[32];
     if (v == std::floor(v) && std::fabs(v) < 1e15)
         snprintf(buf, sizeof buf, "%.0f", v);
@@ -112,6 +113,11 @@ static void writeEffect(std::string& out, Effect* e, int indent)
         out += ", \"point\": ";
         jsonEscape(out, sp);
         out += "}";
+    }
+
+    if (auto* tx = dynamic_cast<TexerIIEffect*>(e); tx && !tx->image().empty()) {
+        out += ",\n" + ind + " \"image\": ";
+        jsonEscape(out, tx->image());
     }
 
     if (list) {
@@ -351,13 +357,17 @@ static std::unique_ptr<Effect> buildEffect(const JVal& j, std::string* err)
         else if (auto* fx = dynamic_cast<ScriptedEffectBase*>(e.get())) fx->setScripts(si, sf, sb, sp);
     }
 
+    if (auto* tx = dynamic_cast<TexerIIEffect*>(e.get()))
+        if (const JVal* im = j.get("image"); im && im->kind == JVal::STR)
+            tx->setImage(im->str);
+
     // params AFTER scripts: setScripts may reset mode params (e.g. example=-1).
     // Assign verbatim (not via setParam) — .avs decoders legitimately set
     // values outside the UI slider ranges and those must survive.
     if (const JVal* ps = j.get("params"); ps && ps->kind == JVal::OBJ) {
         auto bound = e->params();
         for (const auto& [k, v] : ps->obj) {
-            if (v.kind != JVal::NUM) continue;
+            if (v.kind != JVal::NUM || !std::isfinite(v.num)) continue;
             for (auto& p : bound)
                 if (k == p.key) { *p.value = (float)v.num; break; }
         }
@@ -405,8 +415,9 @@ bool loadJsonPreset(EffectHost& host, const std::string& json, std::string* err)
             const JVal* e = b.get("effect");
             const JVal* p = b.get("param");
             const JVal* r = b.get("reg");
-            if (e && e->kind == JVal::NUM && p && p->kind == JVal::STR &&
-                r && r->kind == JVal::NUM)
+            if (e && e->kind == JVal::NUM && std::isfinite(e->num) && e->num >= 0.0 &&
+                p && p->kind == JVal::STR &&
+                r && r->kind == JVal::NUM && std::isfinite(r->num))
                 host.setBinding((size_t)e->num, p->str,
                                 std::clamp((int)r->num, 0, 99));
         }

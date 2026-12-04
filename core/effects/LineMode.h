@@ -44,7 +44,8 @@ struct DrawQuality {
     // back) that the display adds on top as white-hot highlights, or as
     // real extra brightness on an extended-range screen.
     bool  hdr = false;
-    Framebuffer* overflow = nullptr;   // set by the host each frame when hdr
+    Framebuffer* overflow = nullptr;          // set by the host each frame when hdr
+    const Framebuffer* overflowTarget = nullptr; // only this framebuffer writes to overflow
 };
 
 DrawQuality& drawQuality();   // shared state, set by the host (UtilEffects.cpp)
@@ -158,8 +159,9 @@ void plotDotAA(Framebuffer& fb, float x, float y, float radius,
 inline Framebuffer* overflowFor(const Framebuffer& fb)
 {
     const DrawQuality& q = drawQuality();
-    return (q.hdr && q.overflow && q.overflow != &fb && q.overflow->w == fb.w && q.overflow->h == fb.h)
-        ? q.overflow : nullptr;
+    if (!q.hdr || !q.overflow || q.overflow == &fb) return nullptr;
+    if (q.overflowTarget && q.overflowTarget != &fb) return nullptr;
+    return (q.overflow->w == fb.w && q.overflow->h == fb.h) ? q.overflow : nullptr;
 }
 
 inline void addLight(Framebuffer& fb, int x, int y, float r, float g, float b)

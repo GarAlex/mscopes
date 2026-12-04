@@ -95,10 +95,14 @@ void MultiDelayEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
              : (size_t)std::clamp((int)delay, 0, 200);
 
     switch ((int)mode) {
-        case 1:                                    // input: feed the buffer
+        case 1: {                                  // input: feed the buffer
             q.push(cur);
-            while (q.frames.size() > d + 1) q.frames.pop_front();
+            const size_t frameBytes = (size_t)q.w * q.h * 3;
+            const size_t maxFrames = frameBytes ? std::max<size_t>(1, kQueueBudgetBytes / frameBytes) : 1;
+            const size_t cap = std::min(d + 1, maxFrames);
+            while (q.frames.size() > cap) q.frames.pop_front();
             break;
+        }
         case 2:                                    // output: emit delayed frame
             if (q.w == cur.w && q.h == cur.h)
                 q.readOldest(cur, d);

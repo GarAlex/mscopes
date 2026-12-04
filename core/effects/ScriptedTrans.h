@@ -168,6 +168,7 @@ public:
 
     // Use a .bmp from the preset resource dir ("" = built-in glow).
     void setImage(std::string name) { _imageName = std::move(name); _texLoaded = false; }
+    const std::string& image() const { return _imageName; }
 
     std::vector<Param> params() override {
         return {{"colorize", 0.f, 1.f, &colorize},

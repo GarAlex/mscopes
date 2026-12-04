@@ -548,15 +548,20 @@ static void parseListBody(Reader& r, size_t end, const AddEffect& add,
             std::memcpy(apeId, r.p + r.pos, kApeIdLen);
             r.skip(kApeIdLen);
         }
+        if (r.pos + 4 > end) break;
         int compLen = r.i32();
         if (compLen < 0 || r.pos + (size_t)compLen > end) break;
         size_t compEnd = r.pos + (size_t)compLen;
+        // Bounded child reader: no decoder can read past this component's payload
+        // or advance pos > cend (preventing size_t underflow in cend - cr.pos).
+        Reader cr(r.p + r.pos, (size_t)compLen);
+        const size_t cend = (size_t)compLen;
 
         if (id == -2) {
             // nested effect list → group effect with real blend semantics
             auto sub = std::make_unique<EffectListEffect>();
             EffectListEffect* subPtr = sub.get();
-            parseListBody(r, compEnd,
+            parseListBody(cr, cend,
                           [subPtr](std::unique_ptr<Effect> e) { subPtr->addChild(std::move(e)); },
                           report, depth + 1, subPtr);
             report.loaded.push_back("Effect List");
@@ -567,23 +572,23 @@ static void parseListBody(Reader& r, size_t end, const AddEffect& add,
             // we don't run list code yet; consume without reporting
         } else if ((uint32_t)id >= kDllRenderBase &&
                    !std::strncmp(apeId, "Jheriko: Global", 15)) {
-            add(decodeGlobalVariables(r, compEnd));
+            add(decodeGlobalVariables(cr, cend));
             report.loaded.push_back("Global Variables");
         } else if ((uint32_t)id >= kDllRenderBase &&
                    !std::strncmp(apeId, "Render: Triangle", 16)) {
-            add(decodeTriangle(r, compEnd));
+            add(decodeTriangle(cr, cend));
             report.loaded.push_back("Triangle");
         } else if ((uint32_t)id >= kDllRenderBase &&
                    !std::strncmp(apeId, "Acko.net: Texer II", 18)) {
-            add(decodeTexer2(r, compEnd));
+            add(decodeTexer2(cr, cend));
             report.loaded.push_back("Texer II");
         } else if ((uint32_t)id >= kDllRenderBase &&
                    !std::strncmp(apeId, "Holden04: Video Delay", 21)) {
-            add(decodeVideoDelay(r, compEnd));
+            add(decodeVideoDelay(cr, cend));
             report.loaded.push_back("Video Delay");
         } else if ((uint32_t)id >= kDllRenderBase &&
                    !std::strncmp(apeId, "Holden05: Multi Delay", 21)) {
-            add(decodeMultiDelay(r, compEnd));
+            add(decodeMultiDelay(cr, cend));
             report.loaded.push_back("Multi Delay");
         } else if ((uint32_t)id >= kDllRenderBase) {
             const char* key = registryKeyForApeId(apeId);
@@ -600,21 +605,21 @@ static void parseListBody(Reader& r, size_t end, const AddEffect& add,
             std::unique_ptr<Effect> fx;
             bool full = true;
             switch (id) {
-                case 36: fx = decodeSuperscope(r, compEnd); break;
-                case 43: fx = decodeDynamicMovement(r, compEnd); break;
-                case 6:  fx = decodeBlur(r, compEnd); break;
-                case 3:  fx = decodeFadeout(r, compEnd); break;
-                case 37: fx = decodeInvert(r, compEnd); break;
-                case 20: fx = decodeWater(r, compEnd); break;
-                case 5:  fx = decodeOnBeatClear(r, compEnd); break;
-                case 25: fx = decodeClearScreen(r, compEnd); break;
-                case 8:  fx = decodeMovingParticle(r, compEnd); break;
-                case 45: fx = decodeColorModifier(r, compEnd); break;
-                case 42: fx = decodeDynamicShift(r, compEnd); break;
-                case 35: fx = decodeDynamicDistance(r, compEnd); break;
-                case 18: fx = decodeBufferSave(r, compEnd); break;
-                case 33: fx = decodeCustomBPM(r, compEnd); break;
-                case 40: fx = decodeSetRenderMode(r, compEnd); break;
+                case 36: fx = decodeSuperscope(cr, cend); break;
+                case 43: fx = decodeDynamicMovement(cr, cend); break;
+                case 6:  fx = decodeBlur(cr, cend); break;
+                case 3:  fx = decodeFadeout(cr, cend); break;
+                case 37: fx = decodeInvert(cr, cend); break;
+                case 20: fx = decodeWater(cr, cend); break;
+                case 5:  fx = decodeOnBeatClear(cr, cend); break;
+                case 25: fx = decodeClearScreen(cr, cend); break;
+                case 8:  fx = decodeMovingParticle(cr, cend); break;
+                case 45: fx = decodeColorModifier(cr, cend); break;
+                case 42: fx = decodeDynamicShift(cr, cend); break;
+                case 35: fx = decodeDynamicDistance(cr, cend); break;
+                case 18: fx = decodeBufferSave(cr, cend); break;
+                case 33: fx = decodeCustomBPM(cr, cend); break;
+                case 40: fx = decodeSetRenderMode(cr, cend); break;
                 default: {
                     const char* key = registryKeyForLegacyId(id);
                     if (key) {

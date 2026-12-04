@@ -20,7 +20,9 @@ void bloom(Framebuffer& fb, float threshold, float radius, float intensity, Fram
     if (!R || !ensurePictureCompute(c) || !ensureGlow(c, fb.w, fb.h)) return;
     id<MTLTexture> OV = overflowTexture(c, fb, overflow);
     @autoreleasepool {
-        const int L = std::clamp((int)std::lround(std::log2(std::max(2.f, radius))), 2, c->glowLevels);
+        if (c->glowLevels < 1) return;
+        const int L = std::clamp((int)std::lround(std::log2(std::max(2.f, radius))),
+                                 std::min(2, c->glowLevels), c->glowLevels);
         id<MTLCommandBuffer> cb = c->cb();
         const float t = std::clamp(threshold, 0.f, 4.f);
         GlowU pu = { 1.f / fb.w, 1.f / fb.h, t, -1.f };      // luminance threshold (see pic_prefilter)
@@ -219,9 +221,14 @@ bool runCustomKernel(Framebuffer& fb, const std::string& source,
                                                       options:nil error:&nserr];
             id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"px_main"] : nil;
             e.pipe = fn ? [c->dev newComputePipelineStateWithFunction:fn error:&nserr] : nil;
+            WV_RELEASE(fn);
+            WV_RELEASE(lib);
             if (!e.pipe)
                 e.error = nserr ? nserr.localizedDescription.UTF8String : "kernel compile failed";
-            if (cache->size() > 64) cache->clear();     // bound growth
+            if (cache->size() > 64) {                   // bound growth
+                for (auto& kv : *cache) WV_RELEASE(kv.second.pipe);
+                cache->clear();
+            }
             it = cache->emplace(source, std::move(e)).first;
         }
     }
@@ -239,7 +246,9 @@ bool runCustomKernel(Framebuffer& fb, const std::string& source,
         [e setComputePipelineState:it->second.pipe];
         [e setTexture:R atIndex:0];
         [e setTexture:A atIndex:1];
-        [e setBytes:uniforms length:(NSUInteger)std::max(1, nUniforms) * sizeof(float) atIndex:0];
+        const float zeroU = 0.f;
+        const void* uPtr = (uniforms && nUniforms > 0) ? (const void*)uniforms : (const void*)&zeroU;
+        [e setBytes:uPtr length:(NSUInteger)std::max(1, nUniforms) * sizeof(float) atIndex:0];
         MTLSize tg = MTLSizeMake(16, 16, 1);
         MTLSize grid = MTLSizeMake(((NSUInteger)fb.w + 15) / 16, ((NSUInteger)fb.h + 15) / 16, 1);
         [e dispatchThreadgroups:grid threadsPerThreadgroup:tg];
@@ -251,7 +260,7 @@ bool runCustomKernel(Framebuffer& fb, const std::string& source,
                  toTexture:R destinationSlice:0 destinationLevel:0
          destinationOrigin:MTLOriginMake(0, 0, 0)];
         [b endEncoding];
-        c->pendingOps++;
+        if (++c->pendingOps >= 64) c->flush();
     }
     return true;
 }

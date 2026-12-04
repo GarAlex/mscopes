@@ -76,7 +76,9 @@ final class EngineModel: ObservableObject {
     @Published var presetNames: [PresetEntry] = []
     @Published var currentPreset: Int = 0 {
         didSet {
-            guard currentPreset != engine.currentPreset else { return }
+            guard currentPreset >= 0, currentPreset != engine.currentPreset else { return }
+            currentAlbum = nil
+            avsLoadReport = nil
             engine.currentPreset = currentPreset
             currentPresetTitle = presetNames.first { $0.id == currentPreset }?.name ?? ""
             syncEffects()
@@ -85,6 +87,7 @@ final class EngineModel: ObservableObject {
     /// What the header shows: the built-in preset's name, or the file name of
     /// the loaded .avs/.json (album tracks included).
     @Published var currentPresetTitle: String = ""
+    @Published var isFullscreen: Bool = false
 
     // Window layout, remembered across launches (the AppKit side is in
     // WindowChrome.swift).
@@ -169,6 +172,7 @@ final class EngineModel: ObservableObject {
         } else {
             avsLoadReport = engine.loadAvsPreset(atPath: url.path)
         }
+        currentPreset = -1
         currentPresetTitle = url.deletingPathExtension().lastPathComponent
         syncEffects()
     }
@@ -318,6 +322,7 @@ final class EngineModel: ObservableObject {
         currentAlbum = album
         currentTrackIndex = 0
         avsLoadReport = engine.loadAlbumTrack(atPath: album.tracks[0].url.path, isFirst: true)
+        currentPreset = -1
         currentPresetTitle = albumTrackTitle(album, 0)
         syncEffects()
     }
@@ -371,11 +376,22 @@ final class EngineModel: ObservableObject {
 
     func removeEffect(_ id: Int) {
         engine.removeEffect(at: id)
+        if let s = selectedEffect {
+            if s == id { selectedEffect = nil }
+            else if s > id { selectedEffect = s - 1 }
+        }
         syncEffects()
     }
 
     func moveEffect(_ id: Int, delta: Int) {
-        engine.moveEffect(at: id, to: id + delta)
+        let dst = id + delta
+        guard dst >= 0 && dst < effects.count else { return }
+        engine.moveEffect(at: id, to: dst)
+        if let s = selectedEffect {
+            if s == id { selectedEffect = dst }
+            else if id < dst && s > id && s <= dst { selectedEffect = s - 1 }
+            else if dst < id && s >= dst && s < id { selectedEffect = s + 1 }
+        }
         syncEffects()
     }
 
@@ -392,7 +408,11 @@ final class EngineModel: ObservableObject {
     @Published var params: [ParamEntry] = []
 
     func syncParams() {
-        guard let idx = selectedEffect, idx < effects.count else { params = []; return }
+        guard let idx = selectedEffect, idx < effects.count else {
+            params = []
+            scripts = nil
+            return
+        }
         params = engine.paramsForEffect(at: idx).compactMap { entry in
             let p = entry.split(separator: "|").map(String.init)
             guard p.count >= 4, let mn = Float(p[1]), let mx = Float(p[2]),
@@ -513,27 +533,33 @@ final class EngineModel: ObservableObject {
         heardAudio = false
         showListenHint = false
         captureStartedAt = Date()
+        poll?.invalidate()
+        poll = nil
         do {
             try engine.start()          // ObjC (BOOL, NSError**) imports as throwing
             capturing = true
             lastError = nil
+            sampleRate = engine.sampleRate
+            channels = engine.channels
+            // WV_POLL_HZ overrides the readout rate (diagnostic knob; 1 = near-static UI).
+            let pollHz = Double(ProcessInfo.processInfo.environment["WV_POLL_HZ"] ?? "") ?? 15
+            poll = Timer.scheduledTimer(withTimeInterval: 1.0 / pollHz, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refresh() }
+            }
+            restartShuffle()
+            restartAlbumAutoAdvance()
         } catch {
             capturing = false
             lastError = error.localizedDescription
-        }
-        sampleRate = engine.sampleRate
-        channels = engine.channels
-
-        poll?.invalidate()
-        // WV_POLL_HZ overrides the readout rate (diagnostic knob; 1 = near-static UI).
-        let pollHz = Double(ProcessInfo.processInfo.environment["WV_POLL_HZ"] ?? "") ?? 15
-        poll = Timer.scheduledTimer(withTimeInterval: 1.0 / pollHz, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            sampleRate = engine.sampleRate
+            channels = engine.channels
         }
     }
 
     func stop() {
         poll?.invalidate(); poll = nil
+        shuffleTimer?.invalidate(); shuffleTimer = nil
+        albumTimer?.invalidate(); albumTimer = nil
         engine.stop()
         capturing = false
     }
@@ -541,10 +567,9 @@ final class EngineModel: ObservableObject {
     private func refresh() {
         // Only publish on this (whole-sidebar) object when something changed.
         if capturing != engine.isCapturing { capturing = engine.isCapturing }
-        if tapRestarts != engine.tapRestarts {
-            tapRestarts = engine.tapRestarts
-            sampleRate = engine.sampleRate; channels = engine.channels
-        }
+        if tapRestarts != engine.tapRestarts { tapRestarts = engine.tapRestarts }
+        if sampleRate != engine.sampleRate { sampleRate = engine.sampleRate }
+        if channels != engine.channels { channels = engine.channels }
         if picture.highResReduced != engine.highResolutionReduced {
             picture.highResReduced = engine.highResolutionReduced
         }

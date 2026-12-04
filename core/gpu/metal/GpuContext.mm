@@ -62,26 +62,32 @@ Ctx* ctx()
             NSLog(@"[gpu] classic-port kernel compile failed: %@", err);
             return nullptr;
         }
-        NSMutableDictionary* pipes = [NSMutableDictionary dictionary];
+        NSMutableDictionary* pipes = [[NSMutableDictionary alloc] init];
         auto build = [&](id<MTLLibrary> l, NSArray<NSString*>* names) -> bool {
             for (NSString* name in names) {
                 id<MTLFunction> fn = [l newFunctionWithName:name];
                 id<MTLComputePipelineState> ps = fn ? [dev newComputePipelineStateWithFunction:fn error:&err] : nil;
+                WV_RELEASE(fn);
                 if (!ps) { NSLog(@"[gpu] pipeline %@ failed: %@", name, err); return false; }
                 pipes[name] = ps;
+                WV_RELEASE(ps);
             }
             return true;
         };
-        if (!build(lib, @[@"fx_threshold", @"fx_blur", @"fx_bloom_combine",
-                          @"fx_kaleido", @"fx_rgbsplit",
-                          @"fx_tonemap", @"fx_vignette", @"fx_trails",
-                          @"fx_shockwave", @"fx_glitch",
-                          @"fx_streak_combine", @"fx_crt", @"fx_shimmer",
-                          @"fx_lens", @"fx_radialblur", @"fx_edges", @"fx_duotone"]))
+        const bool ok1 = build(lib, @[@"fx_threshold", @"fx_blur", @"fx_bloom_combine",
+                                      @"fx_kaleido", @"fx_rgbsplit",
+                                      @"fx_tonemap", @"fx_vignette", @"fx_trails",
+                                      @"fx_shockwave", @"fx_glitch",
+                                      @"fx_streak_combine", @"fx_crt", @"fx_shimmer",
+                                      @"fx_lens", @"fx_radialblur", @"fx_edges", @"fx_duotone"]);
+        const bool ok2 = ok1 && build(lib2, @[@"fx_warp", @"fx_boxblur", @"fx_gridwarp", @"fx_conv5",
+                                              @"fx_shift", @"fx_distmod", @"fx_colorop", @"fx_blend"]);
+        WV_RELEASE(lib);
+        WV_RELEASE(lib2);
+        if (!ok2) {
+            WV_RELEASE(pipes);
             return nullptr;
-        if (!build(lib2, @[@"fx_warp", @"fx_boxblur", @"fx_gridwarp", @"fx_conv5",
-                           @"fx_shift", @"fx_distmod", @"fx_colorop", @"fx_blend"]))
-            return nullptr;
+        }
         Ctx* c = new Ctx;
         c->dev = dev;
         c->queue = [dev newCommandQueue];
@@ -118,6 +124,7 @@ id<MTLTexture> fbTexture(Ctx* c, const Framebuffer& fb)
     if (it != c->wraps.end()) {
         Wrap& wv = it->second;
         if (wv.w == fb.w && wv.h == fb.h && wv.bytes == bytes) return wv.tex;
+        c->flush();                            // pending ops may still reference old geometry
         releaseWrap(wv);                       // same memory, new geometry: rewrap
         c->wraps.erase(it);
     }

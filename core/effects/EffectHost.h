@@ -129,6 +129,7 @@ public:
     // usual. renderFrame crossfades the two for `seconds`.
     void beginCrossfade(double seconds) {
         if (_effects.empty() || seconds <= 0) return;
+        activate();
         _outgoing = std::move(_effects);
         _effects.clear();
         _bindings.clear();
@@ -152,15 +153,27 @@ public:
     Effect* at(size_t i) { return i < _effects.size() ? _effects[i].get() : nullptr; }
 
     void removeAt(size_t i) {
-        if (i < _effects.size()) _effects.erase(_effects.begin() + i);
+        if (i >= _effects.size()) return;
+        _effects.erase(_effects.begin() + i);
+        _bindings.erase(std::remove_if(_bindings.begin(), _bindings.end(),
+                                       [i](const ParamBinding& b) { return b.effectIndex == i; }),
+                        _bindings.end());
+        for (auto& b : _bindings)
+            if (b.effectIndex > i) --b.effectIndex;
     }
     // Move the effect at `from` to position `to` (both clamped).
     void move(size_t from, size_t to) {
         if (from >= _effects.size()) return;
         if (to >= _effects.size()) to = _effects.size() - 1;
+        if (from == to) return;
         auto e = std::move(_effects[from]);
         _effects.erase(_effects.begin() + from);
         _effects.insert(_effects.begin() + to, std::move(e));
+        for (auto& b : _bindings) {
+            if (b.effectIndex == from) b.effectIndex = to;
+            else if (from < to && b.effectIndex > from && b.effectIndex <= to) --b.effectIndex;
+            else if (to < from && b.effectIndex >= to && b.effectIndex < from) ++b.effectIndex;
+        }
     }
 
     // Run the stack for one frame; returns the current framebuffer.
@@ -189,8 +202,10 @@ public:
                 std::fill(_overflow.px.begin(), _overflow.px.end(), 0.f);
             }
             dq.overflow = &_overflow;
+            dq.overflowTarget = &_cur;
         } else {
             dq.overflow = nullptr;
+            dq.overflowTarget = nullptr;
             if (!_overflow.px.empty()) _overflow = Framebuffer();
         }
 

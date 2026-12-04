@@ -72,12 +72,12 @@ struct PresetBrowserView: View {
                     .textFieldStyle(.roundedBorder)
             }
 
+            let visible = rows
             if model.browserSource == .library && model.albumRootPath == nil {
                 libraryPrompt
             } else if model.browserSource == .albums && model.albums.isEmpty {
                 model.albumRootPath == nil ? AnyView(libraryPrompt) : AnyView(emptyNote("No numbered albums found under the library folder."))
             } else {
-                let visible = rows
                 List(visible, selection: $selection) { row in
                     VStack(alignment: .leading, spacing: 1) {
                         Text(row.name).lineLimit(1)
@@ -93,7 +93,7 @@ struct PresetBrowserView: View {
             }
 
             HStack {
-                Text(footer).font(.caption).foregroundStyle(.secondary)
+                Text(footer(count: visible.count)).font(.caption).foregroundStyle(.secondary)
                 if model.albumsScanning { ProgressView().controlSize(.small) }
                 Spacer()
                 if model.albumRootPath != nil {
@@ -113,8 +113,7 @@ struct PresetBrowserView: View {
         .onChange(of: model.browserSource) { _, _ in selection = nil }
     }
 
-    private var footer: String {
-        let n = rows.count
+    private func footer(count n: Int) -> String {
         switch model.browserSource {
         case .builtin:    return "\(n) built-in presets"
         case .library:    return search.isEmpty ? "\(n) presets in the library" : "\(n) of \(model.libraryPresets.count) presets"

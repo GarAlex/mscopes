@@ -125,9 +125,7 @@ void resetSharedState()
 {
     eel::VM::resetShared();
     for (int i = 0; i < 8; ++i) {
-        Framebuffer& b = globalBuffer(i);
-        b.px.clear();
-        b.w = b.h = 0;
+        globalBuffer(i) = Framebuffer();
     }
     resetDelayBuffers();
     lineMode() = LineMode{};          // AVS leaked this across presets; we don't (LineMode.h)

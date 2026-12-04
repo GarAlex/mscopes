@@ -49,11 +49,8 @@ static void wvOnSIGUSR1(int) { gWantWindowSnapshot = true; }
 @interface VizEngine ()
 - (void)debugStallTap;
 @end
-static VizEngine* gEngineForSignals = nil;
-static void wvOnSIGUSR2(int)
-{
-    dispatch_async(dispatch_get_main_queue(), ^{ [gEngineForSignals debugStallTap]; });
-}
+static std::atomic<bool> gWantStallTap{false};
+static void wvOnSIGUSR2(int) { gWantStallTap = true; }
 
 
 // ---------------------------------------------------------------------------
@@ -96,6 +93,10 @@ static CVReturn wvDisplayLinkFired(CVDisplayLinkRef, const CVTimeStamp*, const C
     WVRenderView*         _view;
     NSInteger             _linkRestarts;   // display link rebuilt (ticks stopped, screens changed)
     unsigned long long    _frames;         // ticks rendered since capture started
+    int                   _quietTicks;     // consecutive silent supervisor ticks
+    BOOL                  _wasSilent;
+    CFTimeInterval        _silentSince;
+    int                   _superviseTicks;
     NSTimer*              _supervisor;     // 1 Hz: display-link watchdog + heartbeat
     id                    _screenObserver;
     // Frame pacing: a CVDisplayLink fires on its own thread exactly at vsync
@@ -139,7 +140,6 @@ static CVReturn wvDisplayLinkFired(CVDisplayLinkRef, const CVTimeStamp*, const C
         _presetIsClassic = NO;
         _aspectMode = 1;               // fill: shapes stay round fullscreen
         _capture = [[WVAudioCapture alloc] initWithAnalyzer:&_analyzer];
-        gEngineForSignals = self;
         signal(SIGUSR1, wvOnSIGUSR1);
         signal(SIGUSR2, wvOnSIGUSR2);
         // MSCOPES_SNAPSHOT_AFTER=<seconds>: one snapshot after that long,
@@ -296,9 +296,11 @@ static CVReturn wvDisplayLinkFired(CVDisplayLinkRef, const CVTimeStamp*, const C
                       viz::isModernEffectKey(key) ? 1 : 0]];
     }
     [a sortUsingComparator:^NSComparisonResult(NSString* x, NSString* y) {
-        NSString* nx = [x componentsSeparatedByString:@"|"].lastObject;
-        NSString* ny = [y componentsSeparatedByString:@"|"].lastObject;
-        return [nx compare:ny];
+        NSArray<NSString*>* px = [x componentsSeparatedByString:@"|"];
+        NSArray<NSString*>* py = [y componentsSeparatedByString:@"|"];
+        NSString* nx = px.count > 1 ? px[1] : x;
+        NSString* ny = py.count > 1 ? py[1] : y;
+        return [nx localizedCaseInsensitiveCompare:ny];
     }];
     return a;
 }
@@ -374,6 +376,7 @@ static NSString* safeNS(const std::string& s)
 - (NSString *)loadAvsPresetAtPath:(NSString *)path
 {
     viz::AvsLoadReport rep;
+    _currentPreset = -1;
     _host.beginCrossfade(1.2);
     viz::loadAvsPresetFile(_host, std::string(path.UTF8String), rep);
     [self presetKindChanged:YES];
@@ -387,6 +390,7 @@ static NSString* safeNS(const std::string& s)
 - (NSString *)loadAlbumTrackAtPath:(NSString *)path isFirst:(BOOL)isFirst
 {
     viz::AvsLoadReport rep;
+    _currentPreset = -1;
     if (isFirst) {
         _host.beginCrossfade(1.2);
         viz::loadAvsPresetFile(_host, std::string(path.UTF8String), rep, false);
@@ -445,6 +449,7 @@ static NSString* safeNS(const std::string& s)
 - (NSString *)loadJsonPresetAtPath:(NSString *)path
 {
     std::string err;
+    _currentPreset = -1;
     _host.beginCrossfade(1.2);
     bool ok = viz::loadJsonPresetFile(_host, std::string(path.UTF8String), &err);
     [self presetKindChanged:NO];
@@ -532,28 +537,26 @@ static NSString* safeNS(const std::string& s)
         [self restartDisplayLinkBecause:"no render ticks for 2 s"];
     // Audio going silent while callbacks keep coming is the other way the
     // visuals can stop; note when it starts and ends (with the counters).
-    static int quiet = 0; static bool wasSilent = false; static CFTimeInterval silentSince = 0;
     if (_peak < 0.002f) {
         // Safety net for the macOS 26 tap dropouts: silence from the tap
         // while some process still reports it is playing means the tap
         // died, not the music — a fresh tap comes back immediately.
-        if (++quiet == 3 && !wasSilent) {
-            wasSilent = true; silentSince = now;
+        if (++_quietTicks == 3 && !_wasSilent) {
+            _wasSilent = YES; _silentSince = now;
             double dr, ar; [_capture deviceRate:&dr aggregateRate:&ar];
             wvLog("audio silent (cbs=%llu frames=%llu bpm=%.0f input peak %.4f) device %.0f Hz, aggregate %.0f Hz",
                   _capture.callbacks, _frames, _bpm, _capture.inputPeak, dr, ar);
         }
     } else {
-        quiet = 0;
-        if (wasSilent) {
-            wasSilent = false;
+        _quietTicks = 0;
+        if (_wasSilent) {
+            _wasSilent = NO;
             double dr, ar; [_capture deviceRate:&dr aggregateRate:&ar];
             wvLog("audio back after %.0f s (cbs=%llu frames=%llu) device %.0f Hz, aggregate %.0f Hz",
-                  now - silentSince, _capture.callbacks, _frames, dr, ar);
+                  now - _silentSince, _capture.callbacks, _frames, dr, ar);
         }
     }
-    static int n = 0;
-    if ((++n % 20) == 0)
+    if ((++_superviseTicks % 20) == 0)
     {
         double dr, ar; [_capture deviceRate:&dr aggregateRate:&ar];
         float icon[3] = {0, 0, 0};                 // mean Dock-icon bar height: lows, mids, highs
@@ -584,6 +587,11 @@ static NSString* safeNS(const std::string& s)
     }
     _linkRestarts = 0;
     _frames = 0;
+    _quietTicks = 0;
+    _wasSilent = NO;
+    _silentSince = 0;
+    _superviseTicks = 0;
+    _lastTick = CACurrentMediaTime();
     _capture.renderedFrames = 0;
     [self installScreenObserver];
     fprintf(stderr, "[VizEngine] capturing: %.0f Hz, %d ch\n", _capture.sampleRate, _capture.channels);
@@ -678,6 +686,8 @@ static CVReturn wvDisplayLinkFired(CVDisplayLinkRef, const CVTimeStamp*, const C
 - (void)tick:(id)sender
 {
     (void)sender;
+    if (!_capture.capturing) return;
+    if (gWantStallTap.exchange(false)) [self debugStallTap];
 
     // Real elapsed time (clamped: a stall or a debugger pause isn't a 5 s frame).
     CFTimeInterval now = CACurrentMediaTime();

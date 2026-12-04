@@ -174,7 +174,7 @@ void ScatterEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
                            const VizFrame& /*a*/, const EffectContext& /*ctx*/)
 {
     const int W = cur.w, H = cur.h;
-    if (W == 0 || H <= 8) return;
+    if (W < 3 || H <= 8) return;
 
     if (_ftw != W) {
         for (int x = 0; x < 512; ++x) {

@@ -2,6 +2,7 @@
 // EelToMsl.cpp — see EelToMsl.h.
 //
 #include "EelToMsl.h"
+#include <cmath>
 #include <cstdio>
 #include <map>
 
@@ -22,6 +23,19 @@ static inline float e_bor(float a, float b) { return (a != 0.0f || b != 0.0f) ? 
 static inline float e_bnot(float a) { return a == 0.0f ? 1.0f : 0.0f; }
 static inline float e_exec2(float, float b) { return b; }
 static inline float e_exec3(float, float, float c) { return c; }
+static inline float e_pow(float a, float b) {
+    if (b == 0.0f) return 1.0f;
+    if (a == 0.0f) return 0.0f;
+    if (a < 0.0f) {
+        float ib = floor(b);
+        if (b == ib) {
+            float r = pow(-a, b);
+            return (fmod(fabs(ib), 2.0f) >= 0.5f) ? -r : r;
+        }
+        return 0.0f;
+    }
+    return pow(a, b);
+}
 static inline float e_sqr(float a) { return a * a; }
 static inline float e_sqrt(float a) { return a <= 0.0f ? 0.0f : sqrt(a); }
 static inline float e_asin(float a) { return (a < -1.0f || a > 1.0f) ? 0.0f : asin(a); }
@@ -74,6 +88,7 @@ struct Emitter {
     std::map<double*, std::string> names;   // slot -> emitted name
     std::vector<double*> uniforms;          // discovery order
     std::string err;
+    int randSeq = 0;
 
     explicit Emitter(const Program& p) : nodes(p.nodes()) {}
 
@@ -88,11 +103,11 @@ struct Emitter {
     }
 
     std::string num(double v) {
+        if (!std::isfinite(v)) return "0.0f";
         char buf[40];
         snprintf(buf, sizeof buf, "%.9g", v);
         std::string s = buf;
-        if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
-            s.find("inf") == std::string::npos && s.find("nan") == std::string::npos)
+        if (s.find('.') == std::string::npos && s.find('e') == std::string::npos)
             s += ".0";
         return s + "f";
     }
@@ -114,7 +129,7 @@ struct Emitter {
             case OP_MUL:    return "(" + A() + " * " + B() + ")";
             case OP_DIV:    return "e_div(" + A() + ", " + B() + ")";
             case OP_MOD:    return "e_mod(" + A() + ", " + B() + ")";
-            case OP_POW:    return "pow(" + A() + ", " + B() + ")";
+            case OP_POW:    return "e_pow(" + A() + ", " + B() + ")";
             case OP_NEG:    return "(-" + A() + ")";
             case OP_LT:     return "((" + A() + " < " + B() + ") ? 1.0f : 0.0f)";
             case OP_GT:     return "((" + A() + " > " + B() + ") ? 1.0f : 0.0f)";
@@ -139,7 +154,7 @@ struct Emitter {
             case FN_ATAN2:  return "atan2(" + A() + ", " + B() + ")";
             case FN_SQR:    return "e_sqr(" + A() + ")";
             case FN_SQRT:   return "e_sqrt(" + A() + ")";
-            case FN_POW:    return "pow(" + A() + ", " + B() + ")";
+            case FN_POW:    return "e_pow(" + A() + ", " + B() + ")";
             case FN_EXP:    return "exp(" + A() + ")";
             case FN_LOG:    return "e_log(" + A() + ")";
             case FN_LOG10:  return "e_log10(" + A() + ")";
@@ -147,7 +162,11 @@ struct Emitter {
             case FN_MIN:    return "fmin(" + A() + ", " + B() + ")";
             case FN_MAX:    return "fmax(" + A() + ", " + B() + ")";
             case FN_SIGN:   return "sign(" + A() + ")";
-            case FN_RAND:   return "e_rand(" + A() + ", g, u[0])";
+            case FN_RAND:   {
+                int seq = randSeq++;
+                return seq == 0 ? "e_rand(" + A() + ", g, u[0])"
+                                : "e_rand(" + A() + ", g, u[0] + " + std::to_string(seq) + ".0f)";
+            }
             case FN_FLOOR:  return "floor(" + A() + ")";
             case FN_CEIL:   return "ceil(" + A() + ")";
             case FN_INVSQRT:return "e_invsqrt(" + A() + ")";
@@ -159,8 +178,8 @@ struct Emitter {
             case FN_EQUAL:  return "((" + A() + " == " + B() + ") ? 1.0f : 0.0f)";
             case FN_ABOVE:  return "((" + A() + " > " + B() + ") ? 1.0f : 0.0f)";
             case FN_BELOW:  return "((" + A() + " < " + B() + ") ? 1.0f : 0.0f)";
-            case FN_EXEC2:  return "e_exec2(" + A() + ", " + B() + ")";
-            case FN_EXEC3:  return "e_exec3(" + A() + ", " + B() + ", " + C() + ")";
+            case FN_EXEC2:  return "((void)(" + A() + "), (" + B() + "))";
+            case FN_EXEC3:  return "((void)(" + A() + "), (void)(" + B() + "), (" + C() + "))";
             case FN_LERP:   return "mix(" + A() + ", " + B() + ", " + C() + ")";
             case FN_CLAMP:  return "clamp(" + A() + ", " + B() + ", " + C() + ")";
             case FN_FRAC:   return "fract(" + A() + ")";

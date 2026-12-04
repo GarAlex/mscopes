@@ -31,7 +31,9 @@ void DrawVisual(const VizFrame& f, NSRect b)
                                           brightness:0.55 + 0.45 * avg
                                                alpha:1.0];
         [c setFill];
-        NSRectFill(NSMakeRect(x + 1, 0, barW - 2, barH + 1));
+        CGFloat drawW = barW > 2.0 ? barW - 2.0 : (barW > 1.0 ? barW : 1.0);
+        CGFloat pad = (barW - drawW) * 0.5;
+        NSRectFill(NSMakeRect(x + pad, 0, drawW, barH + 1));
     }
 
     // --- waveform trace (channel 0) across vertical center ---

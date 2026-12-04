@@ -36,7 +36,7 @@ static std::vector<AudioObjectID> allProcessObjects()
     UInt32 sz = 0;
     if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &la, 0, nullptr, &sz) != noErr || !sz) return objs;
     objs.resize(sz / sizeof(AudioObjectID));
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &la, 0, nullptr, &sz, objs.data()) != noErr) objs.clear();
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &la, 0, nullptr, &sz, objs.data()) != noErr) return {};
     objs.resize(sz / sizeof(AudioObjectID));
     return objs;
 }
@@ -70,6 +70,7 @@ static std::set<AudioObjectID>            gWatchedProcs;
 
 static void installPerProcessListeners()
 {
+    if (!gProcRunListener) return;
     AudioObjectPropertyAddress ra = { kAudioProcessPropertyIsRunningOutput,
         kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
     std::set<AudioObjectID> now;
@@ -110,6 +111,7 @@ void SystemAudioTap::watchProcesses(std::function<void()> handler)
 
 bool SystemAudioTap::start(std::string& err, const std::vector<AudioObjectID>& wanted)
 {
+    if (_aggID || _tapID || _procID) stop();
     // 1) Describe the tap. Two ways to tap "everything":
     //    - a global tap (initStereoGlobalTapButExcludeProcesses:@[]) — on
     //      macOS 26 this mode goes silent for seconds to minutes every few
@@ -293,6 +295,7 @@ bool SystemAudioTap::start(std::string& err, const std::vector<AudioObjectID>& w
     Callback cb = _cb;
     double sr = _sampleRate;
     __block std::vector<float> scratch;
+    scratch.reserve(4096 * 8);
     __block bool layoutLogged = false;
     AudioDeviceIOBlock ioBlock =
         ^(const AudioTimeStamp*, const AudioBufferList* inData, const AudioTimeStamp*,
@@ -312,26 +315,34 @@ bool SystemAudioTap::start(std::string& err, const std::vector<AudioObjectID>& w
         }
         if (tapBuf >= 0) {
             const AudioBuffer& buf = inData->mBuffers[tapBuf];
+            if (!buf.mData || buf.mNumberChannels == 0) return;
             int ch = (int)buf.mNumberChannels;
             int frames = (int)(buf.mDataByteSize / sizeof(float) / ch);
-            cb((const float*)buf.mData, frames, ch, sr);
+            if (frames > 0) cb((const float*)buf.mData, frames, ch, sr);
             return;
         }
 
         if (inData->mNumberBuffers == 1) {
             // interleaved (mNumberChannels channels in one buffer)
             const AudioBuffer& buf = inData->mBuffers[0];
+            if (!buf.mData) return;
             int ch = (int)buf.mNumberChannels ? (int)buf.mNumberChannels : 1;
             int frames = (int)(buf.mDataByteSize / sizeof(float) / ch);
-            cb((const float*)buf.mData, frames, ch, sr);
+            if (frames > 0) cb((const float*)buf.mData, frames, ch, sr);
         } else {
             // deinterleaved: one buffer per channel → interleave into scratch
             int ch = (int)inData->mNumberBuffers;
             int frames = (int)(inData->mBuffers[0].mDataByteSize / sizeof(float));
-            if ((int)scratch.size() < frames * ch) scratch.resize(frames * ch);
+            for (int c = 0; c < ch; ++c) {
+                if (!inData->mBuffers[c].mData) return;
+                frames = std::min(frames, (int)(inData->mBuffers[c].mDataByteSize / sizeof(float)));
+            }
+            if (frames <= 0) return;
+            const size_t need = (size_t)frames * (size_t)ch;
+            if (scratch.size() < need) scratch.resize(need);
             for (int c = 0; c < ch; ++c) {
                 const float* src = (const float*)inData->mBuffers[c].mData;
-                for (int n = 0; n < frames; ++n) scratch[n * ch + c] = src[n];
+                for (int n = 0; n < frames; ++n) scratch[(size_t)n * ch + c] = src[n];
             }
             cb(scratch.data(), frames, ch, sr);
         }
