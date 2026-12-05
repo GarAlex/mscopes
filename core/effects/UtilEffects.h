@@ -12,6 +12,7 @@ namespace viz {
 class ClearScreenEffect : public Effect {
 public:
     const char* name() const override { return "Clear Screen"; }
+    bool isGpu() const override;
     void render(Framebuffer& cur, const Framebuffer& prev,
                 const VizFrame& a, const EffectContext& ctx) override;
 
@@ -49,6 +50,7 @@ Framebuffer& globalBuffer(int index);          // index clamped to 0..7
 class SetRenderModeEffect : public Effect {
 public:
     const char* name() const override { return "Set Render Mode"; }
+    bool touchesPixels() const override { return false; }
     void render(Framebuffer& cur, const Framebuffer& prev,
                 const VizFrame& a, const EffectContext& ctx) override;
 
@@ -70,6 +72,7 @@ public:
 class BufferSaveEffect : public Effect {
 public:
     const char* name() const override { return "Buffer Save"; }
+    bool isGpu() const override;
     void render(Framebuffer& cur, const Framebuffer& prev,
                 const VizFrame& a, const EffectContext& ctx) override;
 
@@ -119,6 +122,7 @@ private:
 class CustomBPMEffect : public Effect {
 public:
     const char* name() const override { return "Custom BPM"; }
+    bool touchesPixels() const override { return false; }
     void render(Framebuffer& cur, const Framebuffer& prev,
                 const VizFrame& a, const EffectContext& ctx) override;
 

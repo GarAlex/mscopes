@@ -60,6 +60,11 @@ struct PresetCommands: Commands {
         CommandMenu("Presets") {
             Button("Preset Browser…") { openWindow(id: PresetBrowserView.windowID) }
                 .keyboardShortcut("b", modifiers: .command)
+            Divider()
+            Button("Previous Preset") { model.stepPreset(-1) }
+                .keyboardShortcut("[", modifiers: .command)
+            Button("Next Preset") { model.stepPreset(1) }
+                .keyboardShortcut("]", modifiers: .command)
             Button("Next Random Preset") { model.shuffleNext() }
                 .keyboardShortcut("r", modifiers: .command)
         }

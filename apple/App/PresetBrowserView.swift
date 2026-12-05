@@ -8,13 +8,14 @@
 import SwiftUI
 
 enum BrowserSource: String, CaseIterable, Identifiable {
-    case builtin, library, albums
+    case builtin, favorites, library, albums
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .builtin: return "Built-in"
-        case .library: return "Library"
-        case .albums:  return "Albums"
+        case .builtin:   return "Built-in"
+        case .favorites: return "Favorites"
+        case .library:   return "Library"
+        case .albums:    return "Albums"
         }
     }
 }
@@ -31,6 +32,7 @@ struct PresetBrowserView: View {
         let id: String
         let name: String
         let subtitle: String
+        let favKey: String?
         let payload: Payload
     }
 
@@ -40,16 +42,42 @@ struct PresetBrowserView: View {
         case .builtin:
             all = model.presetNames.map {
                 Row(id: "b:\($0.id)", name: $0.name,
-                    subtitle: $0.modern ? "Modern" : "Classic style", payload: .builtin($0.id))
+                    subtitle: $0.modern ? "Modern" : "Classic style",
+                    favKey: EngineModel.favoriteKey(builtinName: $0.name),
+                    payload: .builtin($0.id))
             }
+        case .favorites:
+            var favRows: [Row] = []
+            for p in model.presetNames {
+                let k = EngineModel.favoriteKey(builtinName: p.name)
+                if model.favorites.contains(k) {
+                    favRows.append(Row(id: "fb:\(p.id)", name: p.name,
+                                       subtitle: p.modern ? "Built-in · Modern" : "Built-in · Classic",
+                                       favKey: k, payload: .builtin(p.id)))
+                }
+            }
+            for k in model.favorites where k.hasPrefix("f:") {
+                let path = String(k.dropFirst(2))
+                let url = URL(fileURLWithPath: path)
+                let pack = model.libraryPresets.first(where: { $0.id == path })?.pack
+                    ?? url.deletingLastPathComponent().lastPathComponent
+                favRows.append(Row(id: "ff:\(path)",
+                                   name: url.deletingPathExtension().lastPathComponent,
+                                   subtitle: pack, favKey: k, payload: .avs(url)))
+            }
+            favRows.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            all = favRows
         case .library:
             all = model.libraryPresets.map {
-                Row(id: "l:\($0.id)", name: $0.name, subtitle: $0.pack, payload: .avs($0.url))
+                Row(id: "l:\($0.id)", name: $0.name, subtitle: $0.pack,
+                    favKey: EngineModel.favoriteKey(url: $0.url),
+                    payload: .avs($0.url))
             }
         case .albums:
             all = model.albums.map {
                 Row(id: "a:\($0.id.uuidString)", name: $0.name,
-                    subtitle: "\($0.tracks.count) tracks", payload: .album($0.id))
+                    subtitle: "\($0.tracks.count) tracks", favKey: nil,
+                    payload: .album($0.id))
             }
         }
         guard !search.isEmpty else { return all }
@@ -75,13 +103,30 @@ struct PresetBrowserView: View {
             let visible = rows
             if model.browserSource == .library && model.albumRootPath == nil {
                 libraryPrompt
+            } else if model.browserSource == .favorites && model.favorites.isEmpty {
+                emptyNote("No favorites yet — click the star on any preset to save it here.")
             } else if model.browserSource == .albums && model.albums.isEmpty {
                 model.albumRootPath == nil ? AnyView(libraryPrompt) : AnyView(emptyNote("No numbered albums found under the library folder."))
             } else {
                 List(visible, selection: $selection) { row in
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(row.name).lineLimit(1)
-                        Text(row.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.name).lineLimit(1)
+                            Text(row.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        if let fk = row.favKey {
+                            let starred = model.favorites.contains(fk)
+                            Button {
+                                model.toggleFavorite(fk)
+                            } label: {
+                                Image(systemName: starred ? "star.fill" : "star")
+                                    .foregroundStyle(starred ? .yellow : .secondary.opacity(0.45))
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                            .help(starred ? "Remove from Favorites" : "Add to Favorites")
+                        }
                     }
                     .padding(.vertical, 1)
                 }
@@ -101,6 +146,8 @@ struct PresetBrowserView: View {
                 }
                 Picker("Shuffle over", selection: $model.shuffleScope) {
                     Text("Built-in").tag(EngineModel.ShuffleScope.builtin)
+                    Text("Favorites").tag(EngineModel.ShuffleScope.favorites)
+                        .disabled(model.favorites.isEmpty)
                     Text("Library").tag(EngineModel.ShuffleScope.library)
                         .disabled(model.libraryPresets.isEmpty)
                 }
@@ -110,14 +157,19 @@ struct PresetBrowserView: View {
         }
         .padding(12)
         .frame(minWidth: 560, minHeight: 380)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first else { return false }
+            return model.open(url)
+        }
         .onChange(of: model.browserSource) { _, _ in selection = nil }
     }
 
     private func footer(count n: Int) -> String {
         switch model.browserSource {
-        case .builtin:    return "\(n) built-in presets"
-        case .library:    return search.isEmpty ? "\(n) presets in the library" : "\(n) of \(model.libraryPresets.count) presets"
-        case .albums:     return "\(n) albums"
+        case .builtin:   return "\(n) built-in presets"
+        case .favorites: return "\(n) favorite presets"
+        case .library:   return search.isEmpty ? "\(n) presets in the library" : "\(n) of \(model.libraryPresets.count) presets"
+        case .albums:    return "\(n) albums"
         }
     }
 

@@ -38,6 +38,12 @@ final class PictureModel: ObservableObject {
     @Published var hdrHighlights: Bool { didSet { engine.hdrHighlights = hdrHighlights; save() } }
     @Published var lastError: String?
 
+    var activeLookName: String {
+        if look == -1 { return customLookName ?? "Custom" }
+        if look >= 0 && look < lookNames.count { return lookNames[look] }
+        return "Off"
+    }
+
     private var customLookPath: String?
     private var loading = true
 

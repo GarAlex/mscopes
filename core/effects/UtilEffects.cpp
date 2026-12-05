@@ -2,6 +2,7 @@
 // UtilEffects.cpp
 //
 #include "UtilEffects.h"
+#include "GpuFx.h"
 #include "LineMode.h"
 
 namespace viz {
@@ -23,17 +24,26 @@ static void fillOrBlend(Framebuffer& cur, float r, float g, float b, bool blend5
     }
 }
 
+bool ClearScreenEffect::isGpu() const
+{
+    return gpu::available() && r == 0.f && g == 0.f && b == 0.f && blend <= 0.5f;
+}
+
 void ClearScreenEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
                                const VizFrame& /*a*/, const EffectContext& ctx)
 {
     if (onlyFirst > 0.5f) {
         if (_hasCleared) return;
         _hasCleared = true;
+        if (r == 0.f && g == 0.f && b == 0.f && blend <= 0.5f && gpu::clear(cur)) return;
+        gpu::syncToCpu(cur);
         fillOrBlend(cur, r, g, b, blend > 0.5f);
         return;
     }
     int n = (int)everyN; if (n < 1) n = 1;
     if (ctx.frame % (uint64_t)n) return;
+    if (r == 0.f && g == 0.f && b == 0.f && blend <= 0.5f && gpu::clear(cur)) return;
+    gpu::syncToCpu(cur);
     fillOrBlend(cur, r, g, b, blend > 0.5f);
 }
 
@@ -373,6 +383,8 @@ static void blendBuffers(Framebuffer& dst, const Framebuffer& src,
     }
 }
 
+bool BufferSaveEffect::isGpu() const { return gpu::available(); }
+
 void BufferSaveEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
                               const VizFrame& /*a*/, const EffectContext& /*ctx*/)
 {
@@ -389,9 +401,16 @@ void BufferSaveEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
 
     if (doSave) {
         if (buf.w != cur.w || buf.h != cur.h) buf.resize(cur.w, cur.h);
-        buf.px = cur.px;
+        if (!gpu::copy(buf, cur)) {
+            gpu::syncToCpuForRead(cur);
+            gpu::syncToCpu(buf);
+            buf.px = cur.px;
+        }
     } else {
         if (buf.w != cur.w || buf.h != cur.h) return;   // nothing saved yet
+        if ((int)blendMode == 0 && gpu::copy(cur, buf)) return;
+        gpu::syncToCpuForRead(buf);
+        gpu::syncToCpu(cur);
         blendBuffers(cur, buf, (int)blendMode, std::clamp(adjustable, 0.f, 1.f));
     }
 }

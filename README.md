@@ -60,11 +60,12 @@ silicon and Intel); all versions on the
   every sample since the last frame. Modern effects can react to a chosen
   drum, and scripts read the new values as variables.
 - **Apple Music plugin.** A visualizer inside Music, installed with one click
-  from the app. Today it runs the bar/waveform renderer with the shared beat
-  detector; the preset engine is linked in but not yet routed to it.
-- **Preset browser, albums, script editor, macro knobs.** Point the app at
-  your `.avs` library: every preset is listed and searchable, numbered
-  sequences become albums that play in order.
+  from the app. It runs the shared `VizCore` preset engine, Picture looks, and
+  Metal presentation directly inside Music (with `←`/`→`, `Space`, `L`, `I` controls).
+- **Preset browser, favorites, albums, script editor, macro knobs.** Point the
+  app at your `.avs`/`.json` library (or drop a folder onto the window): every
+  preset is listed, searchable, and starrable as a Favorite; numbered sequences
+  become albums that play in order.
 - **A headless renderer.** `vizrender` turns a preset and a WAV into PNG
   frames, and builds with CMake on any platform — it is how the engine is
   tested, and how the pictures below were made.

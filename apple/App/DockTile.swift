@@ -128,3 +128,96 @@ final class DockTileView: NSView {
         return lo.1.blended(withFraction: (t - lo.0) / span, of: hi.1) ?? lo.1
     }
 }
+
+/// Optional Menu Bar status item for controlling presets and widget mode while
+/// MScopes runs in the background or as an ambient floating widget.
+@MainActor
+final class StatusBarController: NSObject, NSMenuDelegate {
+    private weak var model: EngineModel?
+    private var item: NSStatusItem?
+
+    init(model: EngineModel) {
+        self.model = model
+        super.init()
+    }
+
+    func install() {
+        guard item == nil else { return }
+        let s = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let btn = s.button {
+            let img = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "MScopes")
+            img?.isTemplate = true
+            btn.image = img
+        }
+        let menu = NSMenu()
+        menu.delegate = self
+        s.menu = menu
+        item = s
+    }
+
+    func remove() {
+        if let s = item {
+            NSStatusBar.system.removeStatusItem(s)
+            item = nil
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let m = model else { return }
+
+        let title = m.currentPresetTitle.isEmpty ? "MScopes" : m.currentPresetTitle
+        let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+
+        if m.capturing && !m.activeSourceName.isEmpty {
+            let src = NSMenuItem(title: "Audio: \(m.activeSourceName)", action: nil, keyEquivalent: "")
+            src.isEnabled = false
+            menu.addItem(src)
+        }
+        menu.addItem(.separator())
+
+        addItem(to: menu, title: "Next Random Preset", action: #selector(nextRandom))
+        addItem(to: menu, title: "Next Preset", action: #selector(nextPreset))
+        addItem(to: menu, title: "Previous Preset", action: #selector(prevPreset))
+        addItem(to: menu, title: "Next Look (\(m.picture.activeLookName))", action: #selector(nextLook))
+        menu.addItem(.separator())
+
+        let widget = addItem(to: menu, title: "Widget Mode", action: #selector(toggleWidget))
+        widget.state = m.widgetMode ? .on : .off
+        widget.isEnabled = !m.isFullscreen
+        addItem(to: menu, title: "Show MScopes", action: #selector(showWindow))
+        menu.addItem(.separator())
+
+        addItem(to: menu, title: m.capturing ? "Stop Capture" : "Start Capture", action: #selector(toggleCapture))
+        addItem(to: menu, title: "Quit MScopes", action: #selector(quitApp))
+    }
+
+    @discardableResult
+    private func addItem(to menu: NSMenu, title: String, action: Selector) -> NSMenuItem {
+        let mi = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        mi.target = self
+        menu.addItem(mi)
+        return mi
+    }
+
+    @objc private func nextRandom() { model?.shuffleNext() }
+    @objc private func nextPreset() { model?.stepPreset(1) }
+    @objc private func prevPreset() { model?.stepPreset(-1) }
+    @objc private func nextLook() {
+        guard let m = model else { return }
+        m.picture.nextLook()
+        m.flashOSD("Look: \(m.picture.activeLookName)")
+    }
+    @objc private func toggleWidget() { model?.widgetMode.toggle() }
+    @objc private func showWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        model?.engine.renderView.window?.makeKeyAndOrderFront(nil)
+    }
+    @objc private func toggleCapture() {
+        guard let m = model else { return }
+        if m.capturing { m.stop() } else { m.start() }
+    }
+    @objc private func quitApp() { NSApp.terminate(nil) }
+}

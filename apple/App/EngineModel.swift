@@ -100,11 +100,33 @@ final class EngineModel: ObservableObject {
         }
     }
 
-    // Controls bound to the UI.
-    @Published var sensitivity: Float = 1.0 { didSet { engine.sensitivity = sensitivity } }
+    // Controls bound to the UI (remembered across launches).
+    @Published var sensitivity: Float = UserDefaults.standard.object(forKey: "controls.sensitivity") as? Float ?? 1.0 {
+        didSet {
+            UserDefaults.standard.set(sensitivity, forKey: "controls.sensitivity")
+            engine.sensitivity = sensitivity
+        }
+    }
     // 0 stretch (classic AVS), 1 fill (round shapes; default), 2 fit
-    @Published var aspectMode: Int = 1 { didSet { engine.setAspectMode(aspectMode) } }
-    @Published var showHUD = false { didSet { engine.showHUD = showHUD } }
+    @Published var aspectMode: Int = UserDefaults.standard.object(forKey: "controls.aspectMode") as? Int ?? 1 {
+        didSet {
+            UserDefaults.standard.set(aspectMode, forKey: "controls.aspectMode")
+            engine.setAspectMode(aspectMode)
+        }
+    }
+    @Published var showHUD: Bool = UserDefaults.standard.bool(forKey: "controls.showHUD") {
+        didSet {
+            UserDefaults.standard.set(showHUD, forKey: "controls.showHUD")
+            engine.showHUD = showHUD
+        }
+    }
+    /// Optional Menu Bar status item for controlling presets & widget mode in the background.
+    @Published var showMenuBarIcon: Bool = UserDefaults.standard.bool(forKey: "controls.menuBarIcon") {
+        didSet {
+            UserDefaults.standard.set(showMenuBarIcon, forKey: "controls.menuBarIcon")
+            syncMenuBarIcon()
+        }
+    }
 
     // Effect stack, mirrored from the engine.
     struct EffectEntry: Identifiable {
@@ -121,16 +143,38 @@ final class EngineModel: ObservableObject {
         didSet {
             guard currentPreset >= 0, currentPreset != engine.currentPreset else { return }
             currentAlbum = nil
+            currentLibraryURL = nil
             avsLoadReport = nil
+            UserDefaults.standard.set(currentPreset, forKey: "presets.lastBuiltin")
             engine.currentPreset = currentPreset
             currentPresetTitle = presetNames.first { $0.id == currentPreset }?.name ?? ""
             syncEffects()
+            flashPresetOSD()
         }
     }
     /// What the header shows: the built-in preset's name, or the file name of
     /// the loaded .avs/.json (album tracks included).
     @Published var currentPresetTitle: String = ""
     @Published var isFullscreen: Bool = false
+    /// Brief on-screen notification shown when switching presets/looks in fullscreen or ambient mode.
+    @Published var osdText: String? = nil
+    private var osdTimer: Timer?
+    private var currentLibraryURL: URL?
+
+    func flashOSD(_ text: String) {
+        guard !text.isEmpty else { return }
+        osdText = text
+        osdTimer?.invalidate()
+        osdTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.osdText = nil }
+        }
+    }
+
+    private func flashPresetOSD() {
+        if isFullscreen || widgetMode || !showSidebar {
+            flashOSD(currentPresetTitle)
+        }
+    }
 
     // Window layout, remembered across launches (the AppKit side is in
     // WindowChrome.swift).
@@ -146,8 +190,12 @@ final class EngineModel: ObservableObject {
         didSet { UserDefaults.standard.set(liveDockIcon, forKey: "liveDockIcon"); syncDockTile() }
     }
     private lazy var dockTile = DockTileController(engine: engine)
+    private lazy var statusBar = StatusBarController(model: self)
     private func syncDockTile() {
         if liveDockIcon && capturing { dockTile.start() } else { dockTile.stop() }
+    }
+    private func syncMenuBarIcon() {
+        if showMenuBarIcon { statusBar.install() } else { statusBar.remove() }
     }
 
     private var poll: Timer?
@@ -155,23 +203,37 @@ final class EngineModel: ObservableObject {
     init() {
         picture = PictureModel(engine: engine)
         engine.listenTarget = listenTarget
+        engine.sensitivity = sensitivity
+        engine.setAspectMode(aspectMode)
+        engine.showHUD = showHUD
         presetNames = engine.presetNames.enumerated().map { i, raw in
             let p = raw.split(separator: "|").map(String.init)
             return PresetEntry(id: i, name: p.first ?? raw,
                                modern: p.count > 1 && p[1] == "1")
         }
+        let savedPreset = UserDefaults.standard.object(forKey: "presets.lastBuiltin") as? Int
+        if let saved = savedPreset, saved >= 0, saved < presetNames.count, saved != engine.currentPreset {
+            engine.currentPreset = saved
+        }
         currentPreset = Int(engine.currentPreset)
         currentPresetTitle = presetNames.first { $0.id == currentPreset }?.name ?? ""
         syncEffects()
+        syncMenuBarIcon()
 
         albumRootPath = UserDefaults.standard.string(forKey: "albumRootPath")
         if albumRootPath != nil { scanAlbums() }
     }
 
     /// Open a dropped or Finder-opened file: an .avs or MScopes .json preset
-    /// plays, a .cube becomes the custom look. Returns false for anything else.
+    /// plays, a .cube becomes the custom look, and a folder sets the library root.
     @discardableResult
     func open(_ url: URL) -> Bool {
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+            albumRootPath = url.path
+            scanAlbums()
+            flashOSD("Library: \(url.lastPathComponent)")
+            return true
+        }
         switch url.pathExtension.lowercased() {
         case "avs", "json":
             loadAvsFile(url)
@@ -211,6 +273,7 @@ final class EngineModel: ObservableObject {
     /// (crossfade in; leaves album playback).
     func loadAvsFile(_ url: URL) {
         currentAlbum = nil
+        currentLibraryURL = url
         if url.pathExtension.lowercased() == "json" {
             avsLoadReport = engine.loadJsonPreset(atPath: url.path)
         } else {
@@ -219,18 +282,87 @@ final class EngineModel: ObservableObject {
         currentPreset = -1
         currentPresetTitle = url.deletingPathExtension().lastPathComponent
         syncEffects()
+        flashPresetOSD()
     }
 
     // Preset Browser window state (see PresetBrowserView.swift).
     @Published var browserSource: BrowserSource = .builtin
 
-    // Preset shuffle: rotate through the built-in presets — or the whole
-    // library folder — with the engine's crossfade doing the blending.
-    enum ShuffleScope: String { case builtin, library }
-    @Published var shuffleOn = false { didSet { restartShuffle() } }
-    @Published var shuffleInterval: Double = 30 { didSet { restartShuffle() } }
-    @Published var shuffleScope: ShuffleScope = .builtin
+    // Favorites: persisted by stable key ("b:<builtin name>" or "f:<file path>").
+    @Published var favorites: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "presets.favorites") ?? []) {
+        didSet { UserDefaults.standard.set(Array(favorites), forKey: "presets.favorites") }
+    }
+
+    static func favoriteKey(builtinName: String) -> String { "b:\(builtinName)" }
+    static func favoriteKey(url: URL) -> String { "f:\(url.path)" }
+
+    var currentFavoriteKey: String? {
+        if currentPreset >= 0, let p = presetNames.first(where: { $0.id == currentPreset }) {
+            return Self.favoriteKey(builtinName: p.name)
+        }
+        if let url = currentLibraryURL { return Self.favoriteKey(url: url) }
+        return nil
+    }
+
+    var isCurrentFavorite: Bool {
+        guard let k = currentFavoriteKey else { return false }
+        return favorites.contains(k)
+    }
+
+    func toggleFavorite(_ key: String) {
+        if favorites.contains(key) { favorites.remove(key) } else { favorites.insert(key) }
+    }
+
+    func toggleCurrentFavorite() {
+        guard let k = currentFavoriteKey else { return }
+        toggleFavorite(k)
+        flashOSD(favorites.contains(k) ? "Added to Favorites" : "Removed from Favorites")
+    }
+
+    // Preset shuffle: rotate through built-in, library, or favorite presets
+    // with the engine's crossfade doing the blending.
+    enum ShuffleScope: String { case builtin, library, favorites }
+    @Published var shuffleOn: Bool = UserDefaults.standard.bool(forKey: "presets.shuffleOn") {
+        didSet {
+            UserDefaults.standard.set(shuffleOn, forKey: "presets.shuffleOn")
+            restartShuffle()
+        }
+    }
+    @Published var shuffleInterval: Double = {
+        let v = UserDefaults.standard.double(forKey: "presets.shuffleInterval")
+        return v > 0 ? v : 30
+    }() {
+        didSet {
+            UserDefaults.standard.set(shuffleInterval, forKey: "presets.shuffleInterval")
+            restartShuffle()
+        }
+    }
+    @Published var shuffleScope: ShuffleScope = ShuffleScope(
+        rawValue: UserDefaults.standard.string(forKey: "presets.shuffleScope") ?? ""
+    ) ?? .builtin {
+        didSet { UserDefaults.standard.set(shuffleScope.rawValue, forKey: "presets.shuffleScope") }
+    }
     private var shuffleTimer: Timer?
+
+    /// Step sequentially forward (+1) or backward (-1) through the active album,
+    /// library preset list, or built-in presets.
+    func stepPreset(_ delta: Int) {
+        if currentAlbum != nil {
+            if delta >= 0 { nextAlbumTrack() } else { prevAlbumTrack() }
+            return
+        }
+        if let url = currentLibraryURL, !libraryPresets.isEmpty,
+           let idx = libraryPresets.firstIndex(where: { $0.url == url }) {
+            let n = libraryPresets.count
+            let next = ((idx + delta) % n + n) % n
+            loadAvsFile(libraryPresets[next].url)
+            return
+        }
+        let total = presetNames.count
+        guard total > 0 else { return }
+        let base = currentPreset >= 0 ? currentPreset : 0
+        currentPreset = ((base + delta) % total + total) % total
+    }
 
     private func restartShuffle() {
         shuffleTimer?.invalidate()
@@ -243,6 +375,24 @@ final class EngineModel: ObservableObject {
     }
 
     func shuffleNext() {
+        if shuffleScope == .favorites, !favorites.isEmpty {
+            let candidates = Array(favorites).filter { $0 != currentFavoriteKey }
+            if let pick = (candidates.isEmpty ? Array(favorites) : candidates).randomElement() {
+                if pick.hasPrefix("b:") {
+                    let name = String(pick.dropFirst(2))
+                    if let p = presetNames.first(where: { $0.name == name }) {
+                        currentPreset = p.id
+                        return
+                    }
+                } else if pick.hasPrefix("f:") {
+                    let url = URL(fileURLWithPath: String(pick.dropFirst(2)))
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        loadAvsFile(url)
+                        return
+                    }
+                }
+            }
+        }
         if shuffleScope == .library, let pick = libraryPresets.randomElement() {
             loadAvsFile(pick.url)
             return
@@ -334,7 +484,8 @@ final class EngineModel: ObservableObject {
         for case let url as URL in en {
             let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
             if !isDir {
-                guard url.pathExtension.lowercased() == "avs" else { continue }
+                let ext = url.pathExtension.lowercased()
+                guard ext == "avs" || ext == "json" else { continue }
                 let comps = url.standardizedFileURL.pathComponents
                 let pack = comps.count > rootComponents + 1 ? comps[rootComponents] : root.lastPathComponent
                 presets.append(LibraryEntry(id: url.path,
@@ -369,6 +520,7 @@ final class EngineModel: ObservableObject {
         currentPreset = -1
         currentPresetTitle = albumTrackTitle(album, 0)
         syncEffects()
+        flashPresetOSD()
     }
 
     func nextAlbumTrack() {
@@ -378,6 +530,7 @@ final class EngineModel: ObservableObject {
             atPath: album.tracks[currentTrackIndex].url.path, isFirst: false)
         currentPresetTitle = albumTrackTitle(album, currentTrackIndex)
         syncEffects()
+        flashPresetOSD()
     }
 
     func prevAlbumTrack() {
@@ -387,6 +540,7 @@ final class EngineModel: ObservableObject {
             atPath: album.tracks[currentTrackIndex].url.path, isFirst: false)
         currentPresetTitle = albumTrackTitle(album, currentTrackIndex)
         syncEffects()
+        flashPresetOSD()
     }
 
     private func albumTrackTitle(_ album: AlbumEntry, _ i: Int) -> String {

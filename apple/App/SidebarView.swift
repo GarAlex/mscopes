@@ -112,6 +112,8 @@ struct ControlsSection: View {
                 Toggle("In-view HUD", isOn: $model.showHUD).font(.caption)
                 Toggle("Live Dock icon", isOn: $model.liveDockIcon).font(.caption)
                     .help("Show a small spectrum, beat flashes and BPM in the Dock while capturing")
+                Toggle("Menu bar icon", isOn: $model.showMenuBarIcon).font(.caption)
+                    .help("Keep a quick-control icon in the macOS menu bar")
             }
         }
     }

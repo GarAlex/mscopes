@@ -153,13 +153,15 @@ void EffectListEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
 
     auto runChildren = [&](Framebuffer& target) {
         if (anyPrev) {
-            gpu::syncToCpuForRead(target);
             _childPrev.resize(W, H);
-            _childPrev.px = target.px;
+            if (!gpu::copy(_childPrev, target)) {
+                gpu::syncToCpuForRead(target);
+                _childPrev.px = target.px;
+            }
         }
         for (auto& child : _children) {
             if (!child->enabled) continue;
-            if (!child->isGpu()) prof::timed("(gpu sync)", [&] { gpu::syncToCpu(target); });
+            if (child->touchesPixels() && !child->isGpu()) prof::timed("(gpu sync)", [&] { gpu::syncToCpu(target); });
             prof::timed(child->name(), [&] { child->render(target, _childPrev, a, ctx); });
         }
     };
@@ -176,8 +178,8 @@ void EffectListEffect::render(Framebuffer& cur, const Framebuffer& /*prev*/,
     }
 
     _buf.resize(W, H);                       // no-op when the size is unchanged
-    if (clearEveryFrame > 0.5f) {
-        gpu::syncToCpu(_buf);                // the clear is a CPU write
+    if (clearEveryFrame > 0.5f && !gpu::clear(_buf)) {
+        gpu::syncToCpu(_buf);                // CPU fallback when GPU unavailable
         _buf.clear();
     }
 

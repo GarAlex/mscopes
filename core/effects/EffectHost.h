@@ -234,7 +234,7 @@ public:
             if (!e->enabled) continue;
             // GPU effects keep the image on-texture between themselves; sync
             // the pixels back only when a CPU effect needs them.
-            if (!e->isGpu()) prof::timed("(gpu sync)", [&] { gpu::syncToCpu(_cur); });
+            if (e->touchesPixels() && !e->isGpu()) prof::timed("(gpu sync)", [&] { gpu::syncToCpu(_cur); });
             prof::timed(e->name(), [&] { e->render(_cur, _prev, _audio, ctx); });
         }
         if (wantPrev) prof::timed("(prev snapshot)", [&] { copyFrame(_prev, _cur); });
@@ -249,7 +249,7 @@ public:
                 copyFrame(_outPrev, _outCur);
             for (auto& e : _outgoing) {
                 if (!e->enabled) continue;
-                if (!e->isGpu()) prof::timed("(gpu sync)", [&] { gpu::syncToCpu(_outCur); });
+                if (e->touchesPixels() && !e->isGpu()) prof::timed("(gpu sync)", [&] { gpu::syncToCpu(_outCur); });
                 prof::timed(e->name(), [&] { e->render(_outCur, _outPrev, _audio, ctx); });
             }
             if (outWantsPrev) copyFrame(_outPrev, _outCur);

@@ -53,6 +53,11 @@ public:
     // only sync back to CPU memory when a CPU effect needs the pixels.
     virtual bool isGpu() const { return false; }
 
+    // False for metadata-only effects (Global Variables, Set Render Mode,
+    // Custom BPM) that never read or write framebuffer pixels, so the host
+    // doesn't force a GPU pipeline stall before running them.
+    virtual bool touchesPixels() const { return true; }
+
     // True for effects that read `prev`. Hosts only snapshot the previous
     // frame (a full-frame copy, plus a GPU download when the image is
     // resident) when some enabled effect in the stack actually wants it.

@@ -198,6 +198,7 @@ class GlobalVariablesEffect : public ScriptedEffectBase {
 public:
     GlobalVariablesEffect();
     const char* name() const override { return "Global Variables"; }
+    bool touchesPixels() const override { return false; }
     void render(Framebuffer& cur, const Framebuffer& prev,
                 const VizFrame& a, const EffectContext& ctx) override;
 

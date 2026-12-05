@@ -23,6 +23,8 @@ class EffectListEffect : public Effect {
 public:
     ~EffectListEffect() override;    // invalidates GPU residency of _buf
     const char* name() const override { return "Effect List"; }
+    // Manages GPU/CPU synchronization internally for its blends and children.
+    bool isGpu() const override { return true; }
     void render(Framebuffer& cur, const Framebuffer& prev,
                 const VizFrame& a, const EffectContext& ctx) override;
 
